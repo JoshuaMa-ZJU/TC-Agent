@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tc-agent"
+version = "0.1.0"
+description = "Multimodal LLM agent for tropical cyclone lifecycle analysis"
+requires-python = ">=3.11"
+
+[tool.setuptools]
+packages = ["tc_agent", "scripts"]

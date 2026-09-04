@@ -1,0 +1,32 @@
+# Generated artifacts and large local assets
+artifacts/
+data/
+models/
+outputs/
+results/
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+
+# Python
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.py[cod]
+*.log
+.venv/
+
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+.cdsapirc
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

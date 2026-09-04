@@ -1,0 +1,31 @@
+{
+  "mode": "openai",
+  "default_base_url": "http://127.0.0.1:8000/v1",
+  "api_key_env": "TC_LLM_API_KEY",
+  "models": {
+    "detection": "qwen3.5-9b",
+    "intensity": "qwen3.5-9b",
+    "track": "qwen3.5-9b",
+    "physics": "qwen3.5-9b",
+    "grpo_judge": "qwen3.5-9b",
+    "sft_teacher": "qwen3.5-397b-a17b"
+  },
+  "decoding": {
+    "task_llms": {
+      "strategy": "greedy",
+      "temperature": 0.0
+    },
+    "physics": {
+      "strategy": "greedy",
+      "temperature": 0.0
+    },
+    "sft_teacher": {
+      "strategy": "greedy",
+      "temperature": 0.0
+    },
+    "grpo_judge": {
+      "strategy": "greedy",
+      "temperature": 0.0
+    }
+  }
+}

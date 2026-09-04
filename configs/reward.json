@@ -1,0 +1,29 @@
+{
+  "format_gate": {
+    "valid": 1.0,
+    "invalid": 0.0
+  },
+  "weights": {
+    "format": 1.0,
+    "task": 2.0,
+    "cot": 1.0
+  },
+  "task_components": {
+    "detection": ["count_error", "hungarian_matched_haversine_error"],
+    "intensity": ["current_wind_error", "24h_wind_error"],
+    "track": ["24h_haversine_error"]
+  },
+  "normalization_scales": {
+    "count": 2.0,
+    "localization_km": 500.0,
+    "intensity_kt": 30.0,
+    "track_km": 500.0
+  },
+  "cot_dimensions": [
+    "completeness",
+    "logicality",
+    "physical_consistency",
+    "conclusion_consistency"
+  ],
+  "cot_dimension_weights": [0.25, 0.25, 0.25, 0.25]
+}

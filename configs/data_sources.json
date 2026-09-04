@@ -1,0 +1,22 @@
+{
+  "catalog_env": "TC_AGENT_CATALOG",
+  "data_root_env": "TC_AGENT_DATA_ROOT",
+  "runtime_root_env": "TC_AGENT_ROOT",
+  "history_hours": 24,
+  "history_interval_hours": 6,
+  "history_steps": 4,
+  "modalities": {
+    "satellite": "GridSat-B1",
+    "sst": "ERA5",
+    "gph": "ERA5",
+    "targets": "IBTrACS"
+  },
+  "gph_levels_hpa": {
+    "detection": [1000, 850, 700, 500, 300, 200],
+    "intensity": [500],
+    "track": [500]
+  },
+  "intensity_crop_radius_degrees": 10.0,
+  "external_download_enabled_env": "TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD"
+}
+

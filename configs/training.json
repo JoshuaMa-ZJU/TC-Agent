@@ -1,0 +1,42 @@
+{
+  "hardware": {
+    "gpu_type": "NVIDIA H800",
+    "gpu_count": 4
+  },
+  "student_model": "Qwen3.5-9B",
+  "teacher_model": "Qwen3.5-397B-A17B",
+  "teacher_decoding": "greedy",
+  "sft": {
+    "precision": "4-bit QLoRA",
+    "lora_r": 16,
+    "lora_alpha": 16,
+    "lora_dropout": 0.0,
+    "target_modules": "all-linear",
+    "max_prompt_length": 8192,
+    "batch_size": 1,
+    "gradient_accumulation_steps": 8,
+    "epochs": 1,
+    "learning_rate": 0.0002,
+    "warmup_ratio": 0.03,
+    "optimizer": "adamw_8bit"
+  },
+  "grpo": {
+    "precision": "4-bit QLoRA",
+    "lora_r": 16,
+    "lora_alpha": 16,
+    "lora_dropout": 0.0,
+    "target_modules": "all-linear",
+    "max_prompt_length": 8192,
+    "max_completion_length": 768,
+    "batch_size": 1,
+    "gradient_accumulation_steps": 8,
+    "epochs": 1,
+    "learning_rate": 0.000005,
+    "warmup_ratio": 0.03,
+    "optimizer": "adamw_8bit",
+    "candidates_per_prompt": 8,
+    "temperature": 0.8,
+    "top_p": 0.95
+  }
+}
+
