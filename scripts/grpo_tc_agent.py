@@ -21,7 +21,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.rl_rewards import check_cot_judge_available, tc_reward_func
+from scripts.rl_rewards import check_cot_judge_available, judge_observations, tc_reward_func
 from scripts.sft_detection_unsloth import build_detection_user_text, label_to_detection_target
 from scripts.sft_detection_unsloth import load_reasoning_targets as load_detection_reasoning_targets
 from scripts.sft_detection_unsloth import load_rows as load_detection_rows
@@ -332,6 +332,10 @@ def build_grpo_example(
     return {
         "prompt": prompt,
         "images": images,
+        "judge_inputs": judge_observations(
+            images, [v for v in image_inputs if isinstance(v.get("_pil_image"), Image.Image)],
+            payload.get("history", []),
+        ),
         "stage": args.stage,
         "target_json": json.dumps(target, ensure_ascii=False),
     }

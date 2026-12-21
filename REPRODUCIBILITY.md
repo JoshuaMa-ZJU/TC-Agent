@@ -1,9 +1,8 @@
 # Reproducing TC-Agent
 
-This document maps the main reproducibility claims in the paper to the source
-files in this repository. The released repository contains implementation and
-configuration files only; datasets, trained checkpoints, generated reasoning
-labels, and experimental outputs are not included because of their size.
+To score existing predictions, follow the [CPU example](README.md#evaluate-a-sample)
+and skip to section 5. Training requires the processed data, split manifests,
+teacher labels and model weights. These artifacts are not bundled with the code.
 
 ## Paper-to-code map
 
@@ -33,17 +32,27 @@ python -m pip install -r requirements.txt
 python -m pip install -e .
 ```
 
-Copy `.env.example` to `.env` and replace only the local paths, endpoint URLs,
-and credentials required by your environment. Do not commit `.env` or
-`.cdsapirc`; both are ignored by Git.
+For Bash, copy the example once, edit the paths and endpoints, then export
+the settings in each shell that runs the workflow. Keep credentials local.
+
+```bash
+cp -n .env.example .env
+# Edit .env before continuing.
+set -a
+source .env
+set +a
+```
+
+The teacher commands below use vLLM. Install a CUDA-compatible build in
+the teacher environment with `python -m pip install -e '.[teacher]'`.
+For the Transformers backend, replace `--backend vllm` with `--backend transformers`.
 
 ## 2. Data catalog
 
 Prepare one JSON object per line in `data/data_catalog.jsonl`, following the
 catalog schema documented in `README.md`. Set `TC_AGENT_CATALOG` to that file
 and `TC_AGENT_DATA_ROOT` to the processed-data root. The temporal protocol is
-configured in `configs/data_sources.json`; the paper gives the chronological
-train/validation/test split and data-source details.
+configured in `configs/data_sources.json`; split training and test cases chronologically. Randomly hold out 10% of the training data for validation. Save the selected case IDs and reuse them for reward selection and baseline input comparisons.
 
 The public data inputs are GridSat-B1, ERA5, and IBTrACS. External retrieval is
 disabled by default. To allow missing GridSat or ERA5 fields to be fetched,
@@ -104,9 +113,18 @@ python -m scripts.evaluate_results --task intensity --input results/intensity.js
 python -m scripts.evaluate_results --task track --input results/track.jsonl
 ```
 
+Each JSONL row contains the model response under `pred` and the reference
+task fields directly under `gt`. The evaluator compares `pred.results` with
+`gt`. Pair each stage with its labels before scoring. For intensity and track,
+use the same anonymous `storm_id` values on both sides.
+
+- Detection requires `tc_count` and `detections` with `center_lat` and `center_lon`.
+  For negative cases, set `tc_count` to 0 and `detections` to an empty list.
+- Intensity reads `storms` with `current_intensity.vmax_kt` and `forecast_24h_intensity.vmax_kt`.
+- Track reads `storms` with `forecast_24h_center.lat` and `forecast_24h_center.lon`.
+
 Detection uses Hungarian matching and a 300 km true-positive threshold.
-Intensity and track report MAE and RMSE in knots and kilometers. If audit
-records are present, the evaluator also reports pass, improved, harmed, and
+Intensity and track report MAE and RMSE in knots and kilometers. If physics_audit entries include outcome labels (pass, improved or harmed), the evaluator also reports pass, improved, harmed, and
 net-correction rates.
 
 ## 6. Expected artifacts

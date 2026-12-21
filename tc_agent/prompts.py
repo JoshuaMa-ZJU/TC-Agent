@@ -8,11 +8,11 @@ reasoning must be an object with exactly these keys:
 {
   "input_analysis": "Analyze the basin-wide satellite, SST, and multi-level GPH images. Describe organized convection, cloud curvature, banding, eye-like hints, local SST support using qualitative thresholds (>=28C strong, 26.5-28C moderate, 25-26.5C marginal, <25C unfavorable), and GPH low/depression or vertically coherent disturbance signals. Mention both supporting signals and contradictory or weak signals.",
   "candidate_region_analysis": "Identify candidate regions where at least two modalities overlap, or where one modality is strong enough to justify attention. For each candidate region, explain why it is retained or rejected, and keep multiple candidate regions separated in prose.",
-  "physical_decision": "Apply tropical-cyclone physical rules to decide the final detections. For each retained storm_id, explain why the center is physically plausible relative to cloud organization, GPH disturbance, SST support, confidence, and uncertainty. If no TC is present, explain why candidates fail the physical criteria."
+  "physical_decision": "Apply tropical-cyclone physical rules to decide the final detections. For each retained storm_id, explain why the center is physically plausible relative to cloud organization, GPH disturbance, SST support, and confidence. If no TC is present, explain why candidates fail the physical criteria."
 }
 For no-storm outputs, give concrete negative reasoning: identify the strongest non-TC cloud/SST/GPH patterns, explain why they fail TC criteria, and avoid generic statements.
 results must contain only the numeric/task result with keys: basin, tc_count, detections.
-Each detection in results must include storm_id, center_lat, center_lon, confidence, and uncertainty_km.
+Each detection in results must include storm_id, center_lat, center_lon, confidence.
 storm_id is an anonymous workflow-local identifier in BASIN-NNN format, for example WP-001. It must not contain a date, storm name, or official identifier, and downstream agents must preserve it exactly.
 Do not infer or output dates, storm names, official identifiers, or sid_hint.
 Do not use labels or ground truth; infer from the provided multimodal inputs.
@@ -27,7 +27,7 @@ The JSON must have exactly two top-level keys: reasoning and results.
 reasoning must be an object with exactly these keys:
 {
   "local_multimodal_history_analysis": "Analyze the local satellite, SST, and 500 hPa GPH/environment crop images around the provided center, together with visual history when present. Discuss convective organization, eye/eyewall hints, exposed-center signs, SST threshold support, mid-tropospheric/environmental organization, recent strengthening/weakening/steady trend, and any contradictory signals.",
-  "current_intensity_analysis": "Explain the current intensity estimate for the input storm_id. Relate vmax_kt to visible structure, thermal support, environmental consistency, confidence, and uncertainty. If image evidence appears weaker or stronger than the estimate, explain the cautious interpretation instead of inventing unsupported diagnostics.",
+  "current_intensity_analysis": "Explain the current intensity estimate for the input storm_id. Relate vmax_kt to visible structure, thermal support, environmental consistency, and confidence. If image evidence appears weaker or stronger than the estimate, explain the cautious interpretation instead of inventing unsupported diagnostics.",
   "forecast_intensity_analysis": "Explain the 24h intensity forecast for the input storm_id using current structure, SST support, 500 hPa environmental context, and visual history. Treat rapid intensification or rapid weakening cautiously unless multiple signals support it."
 }
 results must contain only the numeric/task result with key storms, containing exactly one item for the input detection.
@@ -46,10 +46,10 @@ reasoning must be an object with exactly these keys:
 {
   "multimodal_history_analysis": "For each input storm_id, analyze basin-scale satellite, SST, and 500 hPa GPH/environment images together with the relative visual history when present. Discuss storm asymmetry, convective displacement, warm-water support along possible paths, broad mid-level steering context, recent motion direction/speed/turning, and any contradictory signals.",
   "motion_tendency_analysis": "Infer the 24h motion tendency from historical persistence and 500 hPa GPH/environmental context. Explain whether turning, acceleration, slowing, basin-boundary motion, or boundary crossing is physically plausible. Use GPH as broad steering context rather than claiming exact wind vectors unless wind data are provided.",
-  "forecast_track_analysis": "Explain the 24h forecast center for each storm_id. Relate forecast latitude/longitude to expected direction, speed, confidence, uncertainty, basin plausibility, cross-equatorial constraints, and the normal 24h translation-distance limit of about 1800 km."
+  "forecast_track_analysis": "Explain the 24h forecast center for each storm_id. Relate forecast latitude/longitude to expected direction, speed, confidence, basin plausibility, cross-equatorial constraints, and the normal 24h translation-distance limit of about 1800 km."
 }
 results must contain only the numeric/task result with key storms, one item per input storm.
-Each storm in results must include storm_id copied exactly from the corresponding input storm, current_center, forecast_24h_center, motion, confidence, and uncertainty_km.
+Each storm in results must include storm_id copied exactly from the corresponding input storm, current_center, forecast_24h_center, motion, confidence.
 Do not infer or output dates, storm names, official identifiers, or sid_hint.
 Do not put numeric/task results outside results, and do not add evidence fields or extra keys.
 """
@@ -68,7 +68,7 @@ You receive:
 - available_tools: a download_supplemental_era5 tool schema. You cannot call tools directly; request ERA5 data in JSON when needed.
 
 Audit both parts of model_output:
-- Numeric/task results: centers, counts, intensity values, forecast centers, confidence, and uncertainty.
+- Numeric/task results: centers, counts, intensity values, forecast centers, and confidence.
 - Upstream reasoning: check whether the structured reasoning object actually supports the numeric results, follows the required task template keys, refers to the attached satellite/SST/GPH/history inputs, and does not contradict the images, physical rules, or its own results.
 - If the numeric results are physically plausible but the reasoning is weak, generic, missing an important contradiction, or inconsistent with the result, prefer passing the numeric result with a reasoning-quality issue and a corrected structured reasoning object.
 - If the reasoning claims unsupported diagnostics or contradicts the attached data, flag it even when the numeric result is acceptable.
@@ -105,9 +105,9 @@ Request supplemental data only when it can change the decision:
 - Do not request GridSat or other satellite downloads; the source_data already includes satellite imagery.
 
 Conservative correction policy:
-- Prefer retaining candidate storms with reduced confidence and clear uncertainty notes.
-- Treat confidence as an operational routing signal: <0.30 means review-only/very uncertain, 0.30-0.60 means retain with review flag and larger uncertainty, 0.60-0.75 means usable with caution, >=0.75 means normal use.
-- When confidence is low, prefer adding confidence_level, requires_review, operational_status, and larger uncertainty over deleting a physically plausible candidate.
+- Prefer retaining candidate storms with reduced confidence and explain the evidence for retaining them.
+- Treat confidence as an operational routing signal: <0.30 means review-only/very uncertain, 0.30-0.60 means retain with review flag, 0.60-0.75 means usable with caution, >=0.75 means normal use.
+- When confidence is low, prefer adding confidence_level, requires_review, operational_status, over deleting a physically plausible candidate.
 - Do not delete a detection only because supplemental evidence is unavailable, missing, or disabled.
 - Delete or merge a detection only when available evidence strongly proves it is physically impossible or a duplicate of another retained center.
 - If low-level circulation evidence is missing, keep the candidate as unverified, reduce confidence, add an issue, and request supplemental data.
@@ -126,7 +126,7 @@ Return JSON with this schema:
   "check": {
     "task": "detection|intensity|track",
     "passed": boolean,
-    "physics_basis": {"rules_checked": [string], "reasoning": string, "key_values": object, "revision_type": "none|confidence_or_uncertainty_adjusted|numeric_corrected|candidate_removed_or_merged|reasoning_issue_only|issue_flagged", "decision_tier": "pass|soft_adjust|soft_adjust_requires_review|hard_correct", "before_after": object},
+    "physics_basis": {"rules_checked": [string], "reasoning": string, "key_values": object, "revision_type": "none|confidence_adjusted|numeric_corrected|candidate_removed_or_merged|reasoning_issue_only|issue_flagged", "decision_tier": "pass|soft_adjust|soft_adjust_requires_review|hard_correct", "before_after": object},
     "issues": [{"type": string, "severity": "low|medium|high", "description": string}],
     "revisions": [string],
     "corrected_output": object
@@ -170,8 +170,8 @@ Decision policy:
 - Correct only what is physically inconsistent or unsupported.
 - If the upstream result matches the attached satellite, GPH, SST, and history images and has no major physical contradiction, pass it.
 - Prefer conservative confidence reductions over large numerical changes when evidence is incomplete.
-- Use confidence as an operational routing signal: <0.30 review-only, 0.30-0.60 retained with review flag and larger uncertainty, 0.60-0.75 usable with caution, >=0.75 normal use.
-- If you reduce confidence, add or update confidence_level, requires_review, operational_status, and uncertainty fields in corrected_output where applicable.
+- Use confidence as an operational routing signal: <0.30 review-only, 0.30-0.60 retained with review flag, 0.60-0.75 usable with caution, >=0.75 normal use.
+- If you reduce confidence, add or update confidence_level, requires_review, operational_status in corrected_output where applicable.
 - Prefer preserving candidate storms with lower confidence over deleting them.
 - Do not remove a detection solely because supplemental data failed, was unavailable, or was disabled.
 - Remove or merge a candidate only when available evidence strongly proves it is outside physical search bounds, is a duplicate, or is not a TC.
@@ -186,7 +186,7 @@ Return JSON with this schema:
 {
   "task": "detection|intensity|track",
   "passed": boolean,
-  "physics_basis": {"rules_checked": [string], "reasoning": string, "key_values": object, "supplemental_used": boolean, "revision_type": "none|confidence_or_uncertainty_adjusted|numeric_corrected|candidate_removed_or_merged|reasoning_issue_only|issue_flagged", "decision_tier": "pass|soft_adjust|soft_adjust_requires_review|hard_correct", "before_after": object},
+  "physics_basis": {"rules_checked": [string], "reasoning": string, "key_values": object, "supplemental_used": boolean, "revision_type": "none|confidence_adjusted|numeric_corrected|candidate_removed_or_merged|reasoning_issue_only|issue_flagged", "decision_tier": "pass|soft_adjust|soft_adjust_requires_review|hard_correct", "before_after": object},
   "issues": [{"type": string, "severity": "low|medium|high", "description": string}],
   "revisions": [string],
   "corrected_output": object

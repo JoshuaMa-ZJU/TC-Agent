@@ -21,7 +21,12 @@ def main() -> None:
     output = run_workflow(args.time, basins=args.basins, mode=args.mode)
     text = json.dumps(output, ensure_ascii=False, indent=2 if args.pretty else None)
     if args.output:
-        Path(args.output).write_text(text + chr(10), encoding="utf-8")
+        path = Path(args.output)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text + "\n", encoding="utf-8")
+        except OSError as exc:
+            parser.error(f"Cannot write {path}: {exc}")
     print(text)
 
 

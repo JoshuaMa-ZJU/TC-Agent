@@ -242,7 +242,6 @@ def label_to_detection_target(case: dict[str, Any]) -> dict[str, Any]:
                 "center_lat": float(pos[0]),
                 "center_lon": float(pos[1]),
                 "confidence": 0.95,
-                "uncertainty_km": 35.0,
             }
         )
     return {"basin": case["basin"], "tc_count": len(detections), "detections": detections}

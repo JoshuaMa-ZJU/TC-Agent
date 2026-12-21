@@ -14,7 +14,7 @@ except ModuleNotFoundError:
     from scripts.rl_rewards import combine_format_task_cot_rewards, cot_judge_reward, detection_reward_components, parse_completion_json, parse_json_loose, valid_agent_format
 
 
-def detection_grpo_reward(completions: list[Any], *, target_json: list[str] | str, **_: Any) -> list[float]:
+def detection_grpo_reward(completions: list[Any], *, target_json: list[str] | str, judge_inputs: list[Any] | None = None, **_: Any) -> list[float]:
     """
     Reward for Detection and Center Localization Agent.
 
@@ -29,7 +29,7 @@ def detection_grpo_reward(completions: list[Any], *, target_json: list[str] | st
         "basin": "...",
         "tc_count": int,
         "detections": [
-          {"storm_id": "WP-001", "center_lat": float, "center_lon": float, "confidence": float, "uncertainty_km": float}
+          {"storm_id": "WP-001", "center_lat": float, "center_lon": float, "confidence": float}
         ]
       }
     }
@@ -39,14 +39,14 @@ def detection_grpo_reward(completions: list[Any], *, target_json: list[str] | st
     """
     targets = target_json if isinstance(target_json, list) else [target_json for _ in completions]
     rewards = []
-    for completion, target_text in zip(completions, targets):
+    for index, (completion, target_text) in enumerate(zip(completions, targets, strict=True)):
         pred = parse_completion_json(completion)
         target = parse_json_loose(target_text)
         if not isinstance(pred, dict) or not isinstance(target, dict) or not valid_agent_format(pred, "detection"):
             rewards.append(0.0)
             continue
         task_rewards = detection_reward_components(pred, target, count_scale=2.0, distance_scale_km=500.0)
-        rewards.append(combine_format_task_cot_rewards(1.0, task_rewards, cot_judge_reward("detection", pred, target)))
+        rewards.append(combine_format_task_cot_rewards(1.0, task_rewards, cot_judge_reward("detection", pred, judge_inputs[index] if judge_inputs else None)))
     return rewards
 
 

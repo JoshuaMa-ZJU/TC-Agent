@@ -39,17 +39,27 @@ class LLMClient:
                 {"role": "system", "content": system},
                 {"role": "user", "content": build_user_content(text_payload, image_inputs)},
             ],
-            # Evaluation and auditing use deterministic decoding by default.
             "temperature": float(os.getenv(f"TC_{self.task.upper()}_TEMPERATURE", "0")),
         }
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
-        session = requests.Session()
-        if is_local_url(url):
-            session.trust_env = False
-        response = session.post(url, headers=headers, json=body, timeout=self.timeout)
-        response.raise_for_status()
-        content = response.json()["choices"][0]["message"]["content"]
-        return parse_json_content(content)
+        with requests.Session() as session:
+            if is_local_url(url):
+                session.trust_env = False
+            try:
+                response = session.post(url, headers=headers, json=body, timeout=self.timeout)
+                response.raise_for_status()
+            except requests.RequestException as exc:
+                raise RuntimeError(f"{self.task} model request failed: {exc}") from exc
+        try:
+            content = response.json()["choices"][0]["message"]["content"]
+            if not isinstance(content, str):
+                raise TypeError("Expected text content")
+            result = parse_json_content(content)
+            if not isinstance(result, dict):
+                raise TypeError("Expected a JSON object")
+            return result
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid {self.task} model response: {exc}") from exc
 
 
 def parse_json_content(content: str) -> dict[str, Any]:

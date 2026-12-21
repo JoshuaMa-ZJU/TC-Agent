@@ -58,13 +58,6 @@ PHYSICAL_RULES: dict[str, list[dict[str, Any]]] = {
             "thresholds": {"minimum_vmax_kt": 0.0, "maximum_vmax_kt": 180.0},
         },
         {
-            "id": "temporal_change_limit",
-            "check": "Temporal change limit",
-            "trigger": "The 24-hour intensity change exceeds +/-35 kt without corroborating environmental support.",
-            "revision": "Clip the forecast change to [-35, +35] kt relative to current intensity.",
-            "thresholds": {"maximum_unsupported_change_kt": 35.0},
-        },
-        {
             "id": "sst_support",
             "check": "SST support",
             "trigger": "Predicted strengthening exceeds the thermodynamic support of local SST.",

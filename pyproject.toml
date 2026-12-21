@@ -8,5 +8,9 @@ version = "0.1.0"
 description = "Multimodal LLM agent for tropical cyclone lifecycle analysis"
 requires-python = ">=3.11"
 
+[project.optional-dependencies]
+evaluation = ["numpy>=2.0", "scipy>=1.13"]
+teacher = ["vllm"]
+
 [tool.setuptools]
 packages = ["tc_agent", "scripts"]

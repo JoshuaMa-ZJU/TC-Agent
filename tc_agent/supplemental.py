@@ -337,23 +337,19 @@ def revise_intensity_with_shear(check: dict[str, Any], pressure: dict[str, Any])
         if shear >= 20.0 and delta > 0.0:
             fc["vmax_kt"] = round(float(cur.get("vmax_kt", 0)), 1)
             fc["confidence"] = min(float(fc.get("confidence", 0.5)), 0.45)
-            fc["uncertainty_kt"] = max(float(fc.get("uncertainty_kt", 0.0) or 0.0), 20.0)
             check.setdefault("issues", []).append({"type": "very_high_shear_blocks_intensification", "severity": "high", "description": "ERA5 200-850 hPa shear is very high; removed 24h intensification and lowered forecast confidence."})
             check.setdefault("revisions", []).append("Removed 24h intensification under very high supplemental ERA5 vertical wind shear.")
         elif shear >= 15.0 and delta > 5.0:
             fc["vmax_kt"] = round(float(cur.get("vmax_kt", 0)) + 5.0, 1)
             fc["confidence"] = min(float(fc.get("confidence", 0.5)), 0.55)
-            fc["uncertainty_kt"] = max(float(fc.get("uncertainty_kt", 0.0) or 0.0), 15.0)
             check.setdefault("issues", []).append({"type": "high_shear_limits_intensification", "severity": "high", "description": "ERA5 200-850 hPa shear is high; capped 24h intensification."})
             check.setdefault("revisions", []).append("Capped 24h intensification using supplemental ERA5 vertical wind shear.")
         if upper_div is not None and upper_div <= 0 and delta > 15.0:
             fc["vmax_kt"] = min(float(fc.get("vmax_kt", 0)), round(float(cur.get("vmax_kt", 0)) + 15.0, 1))
             fc["confidence"] = min(float(fc.get("confidence", 0.5)), 0.6)
-            fc["uncertainty_kt"] = max(float(fc.get("uncertainty_kt", 0.0) or 0.0), 15.0)
-            check.setdefault("issues", []).append({"type": "weak_upper_divergence_limits_intensification", "severity": "medium", "description": "ERA5 upper-level divergence does not support rapid strengthening; capped 24h intensification and increased uncertainty."})
+            check.setdefault("issues", []).append({"type": "weak_upper_divergence_limits_intensification", "severity": "medium", "description": "ERA5 upper-level divergence does not support rapid strengthening; capped 24h intensification."})
         if vort is not None and vort < 1e-5:
             cur["confidence"] = min(float(cur.get("confidence", 0.5)), 0.55)
-            cur["uncertainty_kt"] = max(float(cur.get("uncertainty_kt", 0.0) or 0.0), 15.0)
             check.setdefault("issues", []).append({"type": "weak_low_level_vorticity", "severity": "medium", "description": "ERA5 low-level vorticity is weak; reduced intensity confidence."})
     return check
 
@@ -389,7 +385,6 @@ def revise_track_with_steering(check: dict[str, Any], pressure: dict[str, Any]) 
         }
         if steering_weight >= 0.5:
             storm["confidence"] = min(float(storm.get("confidence", 0.5)), 0.65)
-            storm["uncertainty_km"] = max(float(storm.get("uncertainty_km", 0.0) or 0.0), 300.0)
             check.setdefault("issues", []).append({"type": "track_forecast_reweighted_to_era5_steering", "severity": "medium", "description": "Track forecast was strongly reweighted toward ERA5 500 hPa steering because confidence or motion consistency was limited."})
     check.setdefault("revisions", []).append("Blended 24h track forecast with supplemental ERA5 500 hPa steering flow using confidence-aware weights.")
     return check
@@ -403,7 +398,6 @@ def revise_detection_with_vorticity(check: dict[str, Any], pressure: dict[str, A
     for det in corrected.get("detections", []):
         if vort < 1e-5:
             det["confidence"] = min(float(det.get("confidence", 0.5)), 0.55)
-            det["uncertainty_km"] = max(float(det.get("uncertainty_km", 0.0) or 0.0), 200.0)
             check.setdefault("issues", []).append({"type": "weak_low_level_vorticity", "severity": "medium", "description": "ERA5 low-level vorticity is weak near candidate center; reduced detection confidence."})
     return check
 
@@ -437,7 +431,6 @@ def compact_output_for_supplemental(stage: str, output: dict[str, Any]) -> dict[
                     "center_lat": x.get("center_lat"),
                     "center_lon": x.get("center_lon"),
                     "confidence": x.get("confidence"),
-                    "uncertainty_km": x.get("uncertainty_km"),
                 }
                 for x in output.get("detections", [])
             ],
@@ -462,7 +455,6 @@ def compact_output_for_supplemental(stage: str, output: dict[str, Any]) -> dict[
                 "current_center": x.get("current_center"),
                 "forecast_24h_center": x.get("forecast_24h_center"),
                 "confidence": x.get("confidence"),
-                "uncertainty_km": x.get("uncertainty_km"),
             }
             for x in output.get("storms", [])
         ],

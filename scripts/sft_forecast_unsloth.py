@@ -424,7 +424,6 @@ def detection_input(case: dict[str, Any], eligible: list[tuple[int, dict[str, An
                 "center_lat": item["lat"],
                 "center_lon": item["lon"],
                 "confidence": 0.95,
-                "uncertainty_km": 35.0,
             }
         )
     return detections
@@ -481,7 +480,6 @@ def track_target(case: dict[str, Any], eligible: list[tuple[int, dict[str, Any],
                 "forecast_24h_center": {"lat": round(future_item["lat"], 2), "lon": round(future_item["lon"], 2)},
                 "motion": {"direction_deg": round(direction, 1), "speed_kt": round(distance / 24.0 / 1.852, 1)},
                 "confidence": 0.9,
-                "uncertainty_km": 60.0,
             }
         )
     return {"basin": case["basin"], "storms": storms}
@@ -493,14 +491,14 @@ def wrap_reasoning_target(stage: str, results: dict[str, Any], teacher_target: d
     if stage == "intensity":
         reasoning = {
             "local_multimodal_history_analysis": "The local satellite, SST, selected GPH image sequence, and historical intensity observations are analyzed around each confirmed storm center.",
-            "current_intensity_analysis": "The current intensity target is explained through visible storm organization, local thermal support, environmental consistency, confidence, and uncertainty.",
+            "current_intensity_analysis": "The current intensity target is explained through visible storm organization, local thermal support, environmental consistency, and confidence.",
             "forecast_intensity_analysis": "The 24h intensity target is explained through current structure, SST/GPH context, and historical intensity tendency while avoiding unsupported rapid-change claims.",
         }
     else:
         reasoning = {
             "multimodal_history_analysis": "The basin-scale satellite, SST, selected GPH image sequence, and historical track observations are analyzed for all confirmed storms.",
             "motion_tendency_analysis": "The future motion tendency is explained from recent displacement persistence and broad GPH steering/environment context.",
-            "forecast_track_analysis": "The 24h forecast center target is explained through physically plausible translation, basin constraints, confidence, and uncertainty.",
+            "forecast_track_analysis": "The 24h forecast center target is explained through physically plausible translation, basin constraints, and confidence.",
         }
     return {"reasoning": reasoning, "results": results}
 

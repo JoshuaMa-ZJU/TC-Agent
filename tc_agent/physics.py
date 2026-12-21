@@ -90,7 +90,7 @@ def check_intensity(basin: str, case: dict[str, Any], result: dict[str, Any]) ->
             "vmax_range_0_180kt",
             "local_sst_support_for_intensification",
             "local_500hpa_gph_context",
-            "max_24h_intensity_increase_35kt",
+            "sst_conditioned_intensity_limit",
         ],
         "basin": basin,
         "sst_favorable_fraction_gt_26_5c": favorable,
@@ -132,9 +132,9 @@ def check_intensity(basin: str, case: dict[str, Any], result: dict[str, Any]) ->
             fc["vmax_kt"] = round(cur["vmax_kt"] + 25, 1)
             issues.append(issue("large_intensification_with_moderate_sst", "low", "Limited large 24h intensification because basin-crop warm SST support is moderate rather than strong."))
         delta = fc["vmax_kt"] - cur["vmax_kt"]
-        if delta > 35:
+        if support_category == "strong" and delta > 35:
             fc["vmax_kt"] = round(cur["vmax_kt"] + 35, 1)
-            issues.append(issue("unexplained_rapid_intensification", "medium", "Capped 24h intensity increase at 35 kt."))
+            issues.append(issue("sst_strengthening_limit", "medium", "Capped 24h intensity increase at 35 kt."))
         if local_mean_sst is not None and local_mean_sst < 25.0 and cur.get("vmax_kt", 0) >= 64:
             cur["confidence"] = min(float(cur.get("confidence", 0.5)), 0.55)
             fc["confidence"] = min(float(fc.get("confidence", 0.5)), 0.55)
@@ -518,7 +518,7 @@ def apply_confidence_policy(
     issues: list[dict[str, str]],
     basis: dict[str, Any],
 ) -> None:
-    """Route low-confidence outputs into review/uncertainty states.
+    """Route low-confidence outputs into review states.
 
     Confidence is not used as a hard delete signal here. It controls how
     conservative the downstream workflow should be and makes the final audit
@@ -527,7 +527,7 @@ def apply_confidence_policy(
     policy = {
         "high": ">=0.75: normal downstream use",
         "medium": "0.60-0.75: usable with caution",
-        "low": "0.30-0.60: retain but request/flag review and inflate uncertainty",
+        "low": "0.30-0.60: retain but request/flag review",
         "very_low": "<0.30: retain only as a low-confidence candidate unless hard physics rules reject it",
     }
     basis["confidence_policy"] = policy
@@ -540,13 +540,13 @@ def apply_confidence_policy(
             if level == "very_low":
                 det["operational_status"] = "low_confidence_candidate"
                 det["requires_review"] = True
-                ensure_min_value(det, "uncertainty_km", 300.0)
-                issues.append(issue("very_low_detection_confidence", "medium", "Detection confidence is very low; retained as a review-only candidate with inflated uncertainty."))
+
+                issues.append(issue("very_low_detection_confidence", "medium", "Detection confidence is very low; retained as a review-only candidate."))
             elif level == "low":
                 det["operational_status"] = "uncertain_candidate"
                 det["requires_review"] = True
-                ensure_min_value(det, "uncertainty_km", 200.0)
-                issues.append(issue("low_detection_confidence", "low", "Detection confidence is low; candidate retained with review flag and increased uncertainty."))
+
+                issues.append(issue("low_detection_confidence", "low", "Detection confidence is low; candidate retained with review flag."))
             elif level == "medium":
                 det["operational_status"] = "usable_with_caution"
                 det["requires_review"] = False
@@ -564,12 +564,10 @@ def apply_confidence_policy(
                 block["confidence_level"] = level
                 if level == "very_low":
                     block["requires_review"] = True
-                    ensure_min_value(block, "uncertainty_kt", 25.0)
-                    issues.append(issue(f"very_low_{block_name}_intensity_confidence", "medium", f"{block_name} intensity confidence is very low; retained with review flag and inflated uncertainty."))
+                    issues.append(issue(f"very_low_{block_name}_intensity_confidence", "medium", f"{block_name} intensity confidence is very low; retained with review flag."))
                 elif level == "low":
                     block["requires_review"] = True
-                    ensure_min_value(block, "uncertainty_kt", 15.0)
-                    issues.append(issue(f"low_{block_name}_intensity_confidence", "low", f"{block_name} intensity confidence is low; uncertainty increased."))
+                    issues.append(issue(f"low_{block_name}_intensity_confidence", "low", f"{block_name} intensity confidence is low; review requested."))
                 else:
                     block["requires_review"] = False
 
@@ -581,13 +579,13 @@ def apply_confidence_policy(
             if level == "very_low":
                 storm["operational_status"] = "review_only_track"
                 storm["requires_review"] = True
-                ensure_min_value(storm, "uncertainty_km", 500.0)
-                issues.append(issue("very_low_track_confidence", "medium", "Track confidence is very low; forecast retained for review only with inflated uncertainty."))
+
+                issues.append(issue("very_low_track_confidence", "medium", "Track confidence is very low; forecast retained for review only."))
             elif level == "low":
                 storm["operational_status"] = "uncertain_track"
                 storm["requires_review"] = True
-                ensure_min_value(storm, "uncertainty_km", 300.0)
-                issues.append(issue("low_track_confidence", "low", "Track confidence is low; forecast retained with review flag and increased uncertainty."))
+
+                issues.append(issue("low_track_confidence", "low", "Track confidence is low; forecast retained with review flag."))
             elif level == "medium":
                 storm["operational_status"] = "usable_with_caution"
                 storm["requires_review"] = False
@@ -623,14 +621,6 @@ def confidence_level(confidence: float) -> str:
     return "high"
 
 
-def ensure_min_value(item: dict[str, Any], key: str, minimum: float) -> None:
-    try:
-        current = float(item.get(key))
-    except Exception:
-        current = 0.0
-    if not np.isfinite(current) or current < minimum:
-        item[key] = minimum
-
 
 def summarize_task_values(task: str, output: dict[str, Any]) -> dict[str, Any]:
     if task == "detection":
@@ -642,7 +632,6 @@ def summarize_task_values(task: str, output: dict[str, Any]) -> dict[str, Any]:
                     "center_lat": x.get("center_lat"),
                     "center_lon": x.get("center_lon"),
                     "confidence": x.get("confidence"),
-                    "uncertainty_km": x.get("uncertainty_km"),
                 }
                 for x in output.get("detections", [])
             ],
@@ -667,7 +656,6 @@ def summarize_task_values(task: str, output: dict[str, Any]) -> dict[str, Any]:
                 "current_center": x.get("current_center"),
                 "forecast_24h_center": x.get("forecast_24h_center"),
                 "confidence": x.get("confidence"),
-                "uncertainty_km": x.get("uncertainty_km"),
             }
             for x in output.get("storms", [])
         ],
@@ -682,13 +670,13 @@ def infer_revision_type(task: str, original: dict[str, Any], corrected: dict[str
     if task == "detection" and before.get("tc_count") != after.get("tc_count"):
         return "candidate_removed_or_merged"
     issue_types = {str(x.get("type") or "") for x in issues}
-    if any(x in issue_types for x in {"vmax_out_of_range", "intensification_without_local_warm_sst", "intensification_with_marginal_local_sst", "large_intensification_with_moderate_local_sst", "intensification_without_warm_sst", "intensification_with_marginal_sst", "large_intensification_with_moderate_sst", "unexplained_rapid_intensification", "very_high_shear_blocks_intensification", "high_shear_limits_intensification", "weak_upper_divergence_limits_intensification", "track_speed_too_high", "equator_crossing_unlikely", "track_forecast_reweighted_to_era5_steering"}):
+    if any(x in issue_types for x in {"vmax_out_of_range", "intensification_without_local_warm_sst", "intensification_with_marginal_local_sst", "large_intensification_with_moderate_local_sst", "intensification_without_warm_sst", "intensification_with_marginal_sst", "large_intensification_with_moderate_sst", "sst_strengthening_limit", "very_high_shear_blocks_intensification", "high_shear_limits_intensification", "weak_upper_divergence_limits_intensification", "track_speed_too_high", "equator_crossing_unlikely", "track_forecast_reweighted_to_era5_steering"}):
         return "numeric_corrected"
-    if before != after and any("confidence" in str(x) or "uncertainty" in str(x) for x in issues):
-        return "confidence_or_uncertainty_adjusted"
+    if before != after and any("confidence" in str(x) for x in issues):
+        return "confidence_adjusted"
     if any(str(x.get("type", "")).startswith("reasoning_") for x in issues):
         return "reasoning_issue_only"
-    return "confidence_or_uncertainty_adjusted" if before != after else "issue_flagged"
+    return "confidence_adjusted" if before != after else "issue_flagged"
 
 
 def decision_tier_from_revision(revision_type: str, issues: list[dict[str, str]]) -> str:

@@ -57,7 +57,7 @@ class ExternalDataDownloader:
 
     @property
     def enabled(self) -> bool:
-        return os.getenv("TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD", "1") == "1"
+        return os.getenv("TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD", "0") == "1"
 
     @property
     def async_supplemental_enabled(self) -> bool:

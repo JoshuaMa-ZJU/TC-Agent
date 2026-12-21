@@ -6,11 +6,20 @@ lifecycle analysis. It connects detection and center localization, current and
 storm state. Each prediction stage produces structured meteorological
 reasoning and is followed by an inspectable physical consistency audit.
 
-This repository contains the anonymized implementation accompanying the ICLR
-2027 submission. It is organized as a clean source release: generated data,
-model weights, credentials, caches, and experiment outputs are intentionally
-excluded. See [REPRODUCIBILITY.md](REPRODUCIBILITY.md) for the paper-to-code
-map and the recommended reproduction sequence.
+For data preparation, training and evaluation, see [Reproducing TC-Agent](REPRODUCIBILITY.md).
+The repository does not include processed data, checkpoints or predictions.
+
+## Evaluate a sample
+
+Run these commands from the repository root with Python 3.11 or later.
+The example uses synthetic coordinates and needs no GPU or model server.
+It should give an F1 of 1 and zero localization error.
+
+```bash
+python -m pip install -e '.[evaluation]'
+echo '{"pred":{"reasoning":{},"results":{"basin":"WP","tc_count":1,"detections":[{"storm_id":"WP-001","center_lat":15,"center_lon":130,"confidence":0.9}]}},"gt":{"basin":"WP","tc_count":1,"detections":[{"storm_id":"WP-001","center_lat":15,"center_lon":130}]}}' > sample.jsonl
+python -m scripts.evaluate_results --task detection --input sample.jsonl
+```
 
 ## System Overview
 
@@ -26,8 +35,6 @@ Data Agent
   -> Track Physical Audit
   -> Structured Storm Objects
 ```
-
-The implementation follows four principles:
 
 - The Data Agent checks the local catalog first and can retrieve missing
   GridSat and ERA5 fields on demand.
@@ -80,10 +87,20 @@ python -m pip install -e .
 On Windows PowerShell, activate the environment with
 `.\.venv\Scripts\Activate.ps1` instead.
 
-Copy `.env.example` and set the data catalog, runtime directory, model
-endpoints, and API keys for your environment. The default online inference
-configuration uses greedy decoding for all three task LLMs and the physical
-audit LLM.
+For Bash, copy the example once, edit the paths and endpoints, then export
+the settings in each shell that runs the workflow. Keep credentials local.
+
+```bash
+cp -n .env.example .env
+# Edit .env before continuing.
+set -a
+source .env
+set +a
+```
+
+The teacher commands below use vLLM. Install a CUDA-compatible build in
+the teacher environment with `python -m pip install -e '.[teacher]'`.
+For the Transformers backend, replace `--backend vllm` with `--backend transformers`.
 
 ## Data Catalog
 
@@ -222,10 +239,7 @@ rates.
 
 ## Data Availability
 
-The dataset is not included in this code package because of its size. The
-complete processed dataset and split manifests will be released publicly upon
-acceptance. The repository provides the retrieval, preprocessing, and case
-construction code needed to inspect the data pipeline.
+See [the data catalog instructions](REPRODUCIBILITY.md#2-data-catalog) for the required inputs.
 
 ## License
 

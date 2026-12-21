@@ -551,7 +551,7 @@ def build_prompt(stage: str, payload: dict[str, Any], target: dict[str, Any]) ->
         "For multi-storm cases, describe each listed storm separately using qualitative location or structural descriptions, not storm_id strings. "
         "The fields must include both supporting and contradictory signals when present, and must be specific to this case rather than generic.\n\n"
         "FORBIDDEN IN THE REASONING STRING:\n"
-        "Do not include exact latitude, longitude, storm count, wind, motion, confidence, uncertainty, storm_id, or sid_hint values from the alignment data. "
+        "Do not include exact latitude, longitude, storm count, wind, motion, confidence, storm_id, or sid_hint values from the alignment data. "
         "Do not include the words or phrases prompt, schema, JSON, target, reference, ground truth, label, alignment data, private object, quality check, validator, draft, checklist, payload, image_assets, image number, low resolution, user, provided answer, or fixed result. "
         "Do not write self-talk, visual-debug notes, or command-style wording such as I should, I need to, I have to, let's, assume, identify, discuss, note, confirm, explain why, justify, ensure, draft, apply, check, conclude with, look at, looking at, image 1, image 2, GPH images, thumbnail, blurry, maybe, step, reasoning, conclusion, candidate:, satellite:, SST:, or GPH:. "
         "Do not enumerate evidence as numbered items or pressure-level checklists; synthesize the satellite, SST, and GPH evidence into natural scientific prose. "

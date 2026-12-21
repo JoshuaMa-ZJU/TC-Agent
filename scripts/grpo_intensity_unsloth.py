@@ -13,7 +13,7 @@ except ModuleNotFoundError:
     from scripts.rl_rewards import combine_format_task_cot_rewards, cot_judge_reward, intensity_reward_components, parse_completion_json, parse_json_loose, valid_agent_format
 
 
-def intensity_grpo_reward(completions: list[Any], *, target_json: list[str] | str, **_: Any) -> list[float]:
+def intensity_grpo_reward(completions: list[Any], *, target_json: list[str] | str, judge_inputs: list[Any] | None = None, **_: Any) -> list[float]:
     """
     Reward for Intensity Estimation and 24h Intensity Forecast Agent.
 
@@ -42,14 +42,14 @@ def intensity_grpo_reward(completions: list[Any], *, target_json: list[str] | st
     """
     targets = target_json if isinstance(target_json, list) else [target_json for _ in completions]
     rewards = []
-    for completion, target_text in zip(completions, targets):
+    for index, (completion, target_text) in enumerate(zip(completions, targets, strict=True)):
         pred = parse_completion_json(completion)
         target = parse_json_loose(target_text)
         if not isinstance(pred, dict) or not isinstance(target, dict) or not valid_agent_format(pred, "intensity"):
             rewards.append(0.0)
             continue
         task_rewards = intensity_reward_components(pred, target, intensity_scale_kt=30.0)
-        rewards.append(combine_format_task_cot_rewards(1.0, task_rewards, cot_judge_reward("intensity", pred, target)))
+        rewards.append(combine_format_task_cot_rewards(1.0, task_rewards, cot_judge_reward("intensity", pred, judge_inputs[index] if judge_inputs else None)))
     return rewards
 
 

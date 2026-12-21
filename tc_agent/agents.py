@@ -168,7 +168,6 @@ def detection_node(state: dict[str, Any]) -> dict[str, Any]:
             reasoning=storm_reasoning(result),
             physics_basis={
                 "center_count": len(result.get("detections", [])),
-                "uncertainty_km": [x.get("uncertainty_km") for x in result.get("detections", [])],
                 "confidence": [x.get("confidence") for x in result.get("detections", [])],
             },
         )
@@ -193,6 +192,7 @@ def detection_physics_node(state: dict[str, Any]) -> dict[str, Any]:
                 rule_check=rule_check,
                 mode=state.get("mode"),
             )
+            check = confidence_only(check)
             supplemental = check.get("supplemental_evidence", {})
         else:
             supplemental = supplemental_agent.assess_and_fetch(
@@ -296,6 +296,7 @@ def intensity_physics_node(state: dict[str, Any]) -> dict[str, Any]:
                 ),
                 mode=state.get("mode"),
             )
+            check = confidence_only(check)
             supplemental = check.get("supplemental_evidence", {})
         else:
             supplemental = supplemental_agent.assess_and_fetch(
@@ -384,6 +385,7 @@ def track_physics_node(state: dict[str, Any]) -> dict[str, Any]:
                 ),
                 mode=state.get("mode"),
             )
+            check = confidence_only(check)
             supplemental = check.get("supplemental_evidence", {})
         else:
             supplemental = supplemental_agent.assess_and_fetch(
@@ -419,7 +421,16 @@ def make_storm_id(basin: str, time_key: str | None, idx: int) -> str:
     return f"{basin}-{idx + 1:03d}"
 
 
+def confidence_only(obj):
+    if isinstance(obj, dict):
+        return {k: confidence_only(v) for k, v in obj.items() if not k.startswith("uncertainty_")}
+    if isinstance(obj, list):
+        return [confidence_only(v) for v in obj]
+    return obj
+
+
 def normalize_agent_result(stage: str, basin: str, result: Any) -> dict[str, Any]:
+    result = confidence_only(result)
     if isinstance(result, dict):
         reasoning: Any = None
         if isinstance(result.get("results"), dict):
@@ -457,7 +468,7 @@ def normalize_agent_result(stage: str, basin: str, result: Any) -> dict[str, Any
 
 
 def is_detection_item(result: dict[str, Any]) -> bool:
-    return any(key in result for key in ("center_lat", "center_lon", "storm_id", "uncertainty_km")) and not result.get("detections")
+    return any(key in result for key in ("center_lat", "center_lon", "storm_id")) and not result.get("detections")
 
 
 def is_storm_item(result: dict[str, Any]) -> bool:
@@ -610,9 +621,9 @@ def build_storm_interpretability(
             "history": {"source": "data.history", "value": len(case.get("history", [])), "claim": "Number of previous cases available for temporal reasoning."},
         },
         "confidence_rationale": {
-            "detection": confidence_entry(detection.get("confidence"), detection.get("uncertainty_km")),
-            "intensity": confidence_entry(cur_i.get("confidence"), None),
-            "track": confidence_entry(track.get("confidence"), track.get("uncertainty_km")),
+            "detection": confidence_entry(detection.get("confidence")),
+            "intensity": confidence_entry(cur_i.get("confidence")),
+            "track": confidence_entry(track.get("confidence")),
         },
         "physics_audit": summarize_checks(checks),
         "data_limitations": collect_data_limitations(case, checks),
@@ -715,7 +726,7 @@ def normalize_evidence(items: list[Any]) -> list[dict[str, Any]]:
     return out
 
 
-def confidence_entry(value: Any, uncertainty_km: Any) -> dict[str, Any]:
+def confidence_entry(value: Any) -> dict[str, Any]:
     try:
         confidence = float(value)
     except Exception:
@@ -738,10 +749,9 @@ def confidence_entry(value: Any, uncertainty_km: Any) -> dict[str, Any]:
     return {
         "value": value,
         "level": level,
-        "uncertainty_km": uncertainty_km,
         "requires_review": routing in {"review_only", "retain_with_review"},
         "routing": routing,
-        "rationale": "Confidence is used to route low-certainty outputs to review, increase uncertainty, and decide whether the result is primary or cautionary.",
+        "rationale": "Confidence determines which predictions need review and which should be treated with caution.",
     }
 
 

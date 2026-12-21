@@ -23,10 +23,42 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
             if not line:
                 continue
             try:
-                records.append(json.loads(line))
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    raise ValueError(f"Expected an object on line {line_number} of {path}")
+                records.append(record)
             except json.JSONDecodeError as exc:
                 raise ValueError(f"Invalid JSON on line {line_number} of {path}") from exc
+    if not records:
+        raise ValueError(f"No cases in {path}")
     return records
+
+
+def _result(record, key):
+    data = record[key]["results"] if key == "pred" else record[key]
+    if not isinstance(data, dict):
+        raise ValueError("Expected objects in pred.results and gt")
+    return data
+
+
+def _storms(data, key):
+    items = data.get(key)
+    if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
+        raise ValueError(f"Expected a list of storm objects in {key}")
+    return items
+
+
+def _detections(data):
+    centers = [(float(d["center_lat"]), float(d["center_lon"]))
+               for d in _storms(data, "detections")]
+    return centers, int(data["tc_count"])
+
+
+def _wind(storm, period):
+    wind = float(storm[f"{period}_intensity"]["vmax_kt"])
+    if not math.isfinite(wind):
+        raise ValueError(f"Non-finite wind for {period}")
+    return wind
 
 
 def _mae_rmse(errors: Iterable[float]) -> tuple[float, float]:
@@ -42,6 +74,8 @@ def _audit_outcomes(records: Iterable[dict[str, Any]]) -> dict[str, float | int]
         audit = record.get("physics_audit")
         audits = audit if isinstance(audit, list) else [audit] if isinstance(audit, dict) else []
         for item in audits:
+            if not isinstance(item, dict):
+                raise ValueError("Expected an object in physics_audit")
             outcome = str(item.get("outcome", "")).lower()
             if outcome:
                 counts[outcome] += 1
@@ -56,24 +90,6 @@ def _audit_outcomes(records: Iterable[dict[str, Any]]) -> dict[str, float | int]
     return result
 
 
-def _center(storm: dict[str, Any]) -> tuple[float, float]:
-    if "current_center" in storm:
-        center = storm["current_center"]
-        return float(center["lat"]), float(center["lon"])
-    if "center" in storm:
-        center = storm["center"]
-        return float(center["lat"]), float(center["lon"])
-    if "center_lat" in storm and "center_lon" in storm:
-        return float(storm["center_lat"]), float(storm["center_lon"])
-    if "lat" in storm and "lon" in storm:
-        return float(storm["lat"]), float(storm["lon"])
-    storm_id = storm.get("storm_id", "<unknown>")
-    raise ValueError(
-        f"Storm {storm_id} has no center coordinates; localization metrics "
-        "require lat/lon, center_lat/center_lon, center, or current_center."
-    )
-
-
 def evaluate_detection(
     records: list[dict[str, Any]], threshold_km: float = 300.0
 ) -> dict[str, float | int]:
@@ -84,12 +100,8 @@ def evaluate_detection(
     true_positive = false_positive = false_negative = 0
 
     for record in records:
-        pred = record.get("pred", {})
-        truth = record.get("gt", {})
-        predicted = list(pred.get("current_tcs", []))
-        reference = list(truth.get("current_tcs", []))
-        pred_count = int(pred.get("current_tc_count", len(predicted)))
-        true_count = int(truth.get("current_tc_count", len(reference)))
+        predicted, pred_count = _detections(_result(record, "pred"))
+        reference, true_count = _detections(_result(record, "gt"))
         count_errors.append(float(pred_count - true_count))
 
         if not predicted:
@@ -102,7 +114,7 @@ def evaluate_detection(
         distances = np.asarray(
             [
                 [
-                    haversine_km(*_center(pred_storm), *_center(true_storm))
+                    haversine_km(*pred_storm, *true_storm)
                     for true_storm in reference
                 ]
                 for pred_storm in predicted
@@ -140,6 +152,8 @@ def evaluate_detection(
         "count_rmse": count_rmse,
         "miss_rate": 1.0 - recall,
         "false_alarm_rate": 1.0 - precision,
+        "precision": precision,
+        "recall": recall,
         "f1": f1,
         "localization_mae_km": localization_mae,
         "localization_rmse_km": localization_rmse,
@@ -151,20 +165,26 @@ def evaluate_detection(
 
 
 def _paired_storms(record: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    predicted = list(record.get("pred", {}).get("storms", []))
-    reference = list(record.get("gt", {}).get("storms", []))
-    reference_by_id = {
-        str(storm["storm_id"]): storm for storm in reference if storm.get("storm_id")
-    }
-    pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for index, pred_storm in enumerate(predicted):
-        storm_id = str(pred_storm.get("storm_id", ""))
-        true_storm = reference_by_id.get(storm_id)
-        if true_storm is None and index < len(reference):
-            true_storm = reference[index]
-        if true_storm is not None:
-            pairs.append((pred_storm, true_storm))
-    return pairs
+    predicted = _storms(_result(record, "pred"), "storms")
+    reference = _storms(_result(record, "gt"), "storms")
+    if not predicted and not reference:
+        return []
+    if not predicted or not reference:
+        raise ValueError("Downstream evaluation requires paired storms")
+
+    def by_id(items):
+        index = {}
+        for item in items:
+            sid = item.get("storm_id")
+            if sid in (None, "") or str(sid) in index:
+                raise ValueError("Expected unique, nonempty storm IDs on both sides")
+            index[str(sid)] = item
+        return index
+
+    pred, truth = by_id(predicted), by_id(reference)
+    if pred.keys() != truth.keys():
+        raise ValueError("Storm IDs differ. Align downstream cases before evaluation.")
+    return [(pred[sid], truth[sid]) for sid in pred]
 
 
 def evaluate_intensity(records: list[dict[str, Any]]) -> dict[str, float | int]:
@@ -172,13 +192,8 @@ def evaluate_intensity(records: list[dict[str, Any]]) -> dict[str, float | int]:
     forecast_errors: list[float] = []
     for record in records:
         for predicted, reference in _paired_storms(record):
-            current_errors.append(
-                float(predicted["current_vmax_kt"]) - float(reference["current_vmax_kt"])
-            )
-            forecast_errors.append(
-                float(predicted["forecast_24h_vmax_kt"])
-                - float(reference["forecast_24h_vmax_kt"])
-            )
+            current_errors.append(_wind(predicted, "current") - _wind(reference, "current"))
+            forecast_errors.append(_wind(predicted, "forecast_24h") - _wind(reference, "forecast_24h"))
     current_mae, current_rmse = _mae_rmse(current_errors)
     forecast_mae, forecast_rmse = _mae_rmse(forecast_errors)
     metrics: dict[str, float | int] = {
@@ -230,13 +245,18 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    records = _read_jsonl(args.input)
-    if args.task == "detection":
-        metrics = evaluate_detection(records, threshold_km=args.threshold_km)
-    elif args.task == "intensity":
-        metrics = evaluate_intensity(records)
-    else:
-        metrics = evaluate_track(records)
+    if args.task == "detection" and not (0 < args.threshold_km < math.inf):
+        parser.error("--threshold-km must be positive and finite")
+    try:
+        records = _read_jsonl(args.input)
+        if args.task == "detection":
+            metrics = evaluate_detection(records, threshold_km=args.threshold_km)
+        elif args.task == "intensity":
+            metrics = evaluate_intensity(records)
+        else:
+            metrics = evaluate_track(records)
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        parser.error(f"{args.input} ({args.task}): {exc}")
     serializable = {
         key: None if isinstance(value, float) and math.isnan(value) else value
         for key, value in metrics.items()

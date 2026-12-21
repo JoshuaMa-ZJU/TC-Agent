@@ -13,7 +13,7 @@ except ModuleNotFoundError:
     from scripts.rl_rewards import combine_format_task_cot_rewards, cot_judge_reward, parse_completion_json, parse_json_loose, track_reward_components, valid_agent_format
 
 
-def track_grpo_reward(completions: list[Any], *, target_json: list[str] | str, **_: Any) -> list[float]:
+def track_grpo_reward(completions: list[Any], *, target_json: list[str] | str, judge_inputs: list[Any] | None = None, **_: Any) -> list[float]:
     """
     Reward for 24h Track Forecast Agent.
 
@@ -32,8 +32,7 @@ def track_grpo_reward(completions: list[Any], *, target_json: list[str] | str, *
             "current_center": {"lat": float, "lon": float},
             "forecast_24h_center": {"lat": float, "lon": float},
             "motion": {"direction_deg": float, "speed_kt": float},
-            "confidence": float,
-            "uncertainty_km": float
+            "confidence": float
           }
         ]
       }
@@ -44,14 +43,14 @@ def track_grpo_reward(completions: list[Any], *, target_json: list[str] | str, *
     """
     targets = target_json if isinstance(target_json, list) else [target_json for _ in completions]
     rewards = []
-    for completion, target_text in zip(completions, targets):
+    for index, (completion, target_text) in enumerate(zip(completions, targets, strict=True)):
         pred = parse_completion_json(completion)
         target = parse_json_loose(target_text)
         if not isinstance(pred, dict) or not isinstance(target, dict) or not valid_agent_format(pred, "track"):
             rewards.append(0.0)
             continue
         task_rewards = track_reward_components(pred, target, track_scale_km=500.0)
-        rewards.append(combine_format_task_cot_rewards(1.0, task_rewards, cot_judge_reward("track", pred, target)))
+        rewards.append(combine_format_task_cot_rewards(1.0, task_rewards, cot_judge_reward("track", pred, judge_inputs[index] if judge_inputs else None)))
     return rewards
 
 
