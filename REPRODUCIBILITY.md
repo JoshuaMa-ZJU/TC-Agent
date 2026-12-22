@@ -242,7 +242,24 @@ Intensity and track report MAE and RMSE in knots and kilometers.
 The evaluator rejects inconsistent counts and invalid coordinates. Omit
 `physics_audit` for unaudited runs. Otherwise provide one outcome per detection
 case or one per downstream storm with its `storm_id`. Allowed values are
-`pass`, `improved` and `harmed`. Coverage uses all expected entries in the input.
+`pass`, `improved` and `harmed`. Audited files require a unique
+`time` and `basin` pair per row. Equivalent timestamps and basin codes that
+differ only in case count as duplicates.
+
+For full-test evaluation, add `--reference-manifest test.jsonl`. Prepare this
+task-specific file from the eligible test split before running inference.
+Include every basin-time, including negative detection cases. Example rows
+for detection and downstream tasks, respectively, are
+
+```jsonl
+{"time":"20240820_0000","basin":"WP"}
+{"time":"20240820_0000","basin":"WP","storm_ids":["WP-001","WP-002"]}
+```
+
+Use one format per file. `audit_coverage_file` uses the cases or storms in
+the result file. `audit_coverage_test` uses the manifest and is null without
+one. Missing cases or storms stop evaluation and report both fractions.
+Unexpected cases, unknown storm IDs and duplicate keys also stop evaluation.
 
 Add `--before before.jsonl` to compare pre-audit predictions with the
 post-audit file supplied via `--input`. Both files need unique `time` and

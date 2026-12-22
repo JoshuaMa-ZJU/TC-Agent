@@ -12,7 +12,8 @@ from typing import Any, Iterable
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from tc_agent.geo import haversine_km, validate_coordinates
+from tc_agent.geo import BASIN_BOUNDS, haversine_km, validate_coordinates
+from tc_agent.time_utils import to_time_key
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -72,25 +73,73 @@ def _mae_rmse(errors: Iterable[float]) -> tuple[float, float]:
     return float(np.mean(np.abs(values))), float(np.sqrt(np.mean(values**2)))
 
 
-def _audit_outcomes(records):
+def _case_index(records):
+    cases = {}
+    for index, record in enumerate(records, 1):
+        time, basin = record.get("time"), record.get("basin")
+        if not isinstance(time, str) or not time.strip() or not isinstance(basin, str):
+            raise ValueError(f"Record {index}: time and basin are required")
+        basin = basin.strip().upper()
+        if basin not in BASIN_BOUNDS:
+            raise ValueError(f"Record {index}: invalid basin {basin!r}")
+        key = (to_time_key(time), basin)
+        if key in cases:
+            raise ValueError(f"Record {index}: duplicate basin-time {key}")
+        cases[key] = record
+    return cases
+
+
+def _manifest_coverage(records, manifest, task, metrics):
+    cases, refs = _case_index(records), _case_index(manifest)
+    if not refs:
+        raise ValueError("Empty reference manifest")
+    extra = cases.keys() - refs.keys()
+    if extra:
+        raise ValueError(f"Unexpected basin-time outside reference manifest: {min(extra)}")
+    expected = 0
+    missing_ids = 0
+    for key, ref in refs.items():
+        if task == "detection":
+            expected += 1
+            continue
+        ids = ref.get("storm_ids")
+        if (not isinstance(ids, list) or not all(isinstance(i, str) and i.strip() for i in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError(f"{key}: expected a list of unique storm_ids in reference manifest")
+        expected += len(ids)
+        if key in cases:
+            actual = {str(t["storm_id"]) for t in _storms(_result(cases[key], "gt"), "storms")}
+            unexpected = actual.difference(ids)
+            if unexpected:
+                raise ValueError(f"{key}: unexpected storm ID {min(unexpected)}")
+            missing_ids += len(ids) - len(actual)
+    total = metrics["audit_count"]
+    coverage = total / expected if expected else None
+    missing = refs.keys() - cases.keys()
+    if missing or missing_ids:
+        raise ValueError(
+            f"Incomplete test set: {len(missing)} missing basin-times, "
+            f"{missing_ids} missing storms within supplied cases. "
+            f"File audit coverage: {total}/{metrics['audit_expected_file']}. "
+            f"Test audit coverage: {total}/{expected}."
+        )
+    return {"audit_expected_test": expected, "audit_coverage_test": coverage}
+
+
+def _audit_outcomes(records, *, detection):
     records = list(records)
     enabled = any("physics_audit" in r for r in records)
     counts = Counter()
     expected = 0
-    seen = set()
+    if enabled:
+        _case_index(records)
     for index, record in enumerate(records, 1):
         pred = _result(record, "pred")
-        detection = "detections" in pred and "tc_count" in pred
         ids = set() if detection else {str(s["storm_id"]) for s in pred["storms"]}
         size = 1 if detection else len(ids)
         expected += size
         if not enabled:
             continue
-        if "time" in record and "basin" in record:
-            key = (record["time"], record["basin"])
-            if key in seen:
-                raise ValueError(f"Duplicate audit case {key}")
-            seen.add(key)
         audit = record.get("physics_audit", [])
         items = [audit] if isinstance(audit, dict) else audit
         if not isinstance(items, list) or len(items) != size:
@@ -105,8 +154,9 @@ def _audit_outcomes(records):
                 ids.remove(sid)
             counts[item["outcome"]] += 1
     total = sum(counts.values())
-    result = {"audit_count": total, "audit_expected": expected,
-              "audit_coverage": total / expected if expected else math.nan}
+    result = {"audit_count": total, "audit_expected_file": expected,
+              "audit_coverage_file": total / expected if expected else math.nan,
+              "audit_expected_test": None, "audit_coverage_test": None}
     for outcome in ("pass", "improved", "harmed"):
         result[f"{outcome}_count"] = counts[outcome]
         result[f"{outcome}_rate"] = counts[outcome] / total if total else math.nan
@@ -126,7 +176,7 @@ def _matches(predicted, reference, threshold_km):
 
 def evaluate_detection(
     records: list[dict[str, Any]], threshold_km: float = 300.0
-) -> dict[str, float | int]:
+) -> dict[str, float | int | None]:
     """Evaluate count, detection, and localization."""
 
     count_errors: list[float] = []
@@ -161,7 +211,7 @@ def evaluate_detection(
         else 0.0
     )
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
-    metrics: dict[str, float | int] = {
+    metrics: dict[str, float | int | None] = {
         "cases": len(records),
         "count_mae": count_mae,
         "count_rmse": count_rmse,
@@ -175,7 +225,7 @@ def evaluate_detection(
         "matched_centers": true_positive,
         "threshold_km": threshold_km,
     }
-    metrics.update(_audit_outcomes(records))
+    metrics.update(_audit_outcomes(records, detection=True))
     return metrics
 
 
@@ -202,7 +252,7 @@ def _paired_storms(record: dict[str, Any]) -> list[tuple[dict[str, Any], dict[st
     return [(pred[sid], truth[sid]) for sid in pred]
 
 
-def evaluate_intensity(records: list[dict[str, Any]]) -> dict[str, float | int]:
+def evaluate_intensity(records: list[dict[str, Any]]) -> dict[str, float | int | None]:
     current_errors: list[float] = []
     forecast_errors: list[float] = []
     for record in records:
@@ -211,7 +261,7 @@ def evaluate_intensity(records: list[dict[str, Any]]) -> dict[str, float | int]:
             forecast_errors.append(_wind(predicted, "forecast_24h") - _wind(reference, "forecast_24h"))
     current_mae, current_rmse = _mae_rmse(current_errors)
     forecast_mae, forecast_rmse = _mae_rmse(forecast_errors)
-    metrics: dict[str, float | int] = {
+    metrics: dict[str, float | int | None] = {
         "cases": len(records),
         "storm_instances": len(current_errors),
         "current_intensity_mae_kt": current_mae,
@@ -219,11 +269,11 @@ def evaluate_intensity(records: list[dict[str, Any]]) -> dict[str, float | int]:
         "forecast_24h_intensity_mae_kt": forecast_mae,
         "forecast_24h_intensity_rmse_kt": forecast_rmse,
     }
-    metrics.update(_audit_outcomes(records))
+    metrics.update(_audit_outcomes(records, detection=False))
     return metrics
 
 
-def evaluate_track(records: list[dict[str, Any]]) -> dict[str, float | int]:
+def evaluate_track(records: list[dict[str, Any]]) -> dict[str, float | int | None]:
     errors: list[float] = []
     for record in records:
         for predicted, reference in _paired_storms(record):
@@ -231,19 +281,17 @@ def evaluate_track(records: list[dict[str, Any]]) -> dict[str, float | int]:
             true_center = reference["forecast_24h_center"]
             errors.append(haversine_km(*coordinates(pred_center), *coordinates(true_center)))
     mae, rmse = _mae_rmse(errors)
-    metrics: dict[str, float | int] = {
+    metrics: dict[str, float | int | None] = {
         "cases": len(records),
         "storm_instances": len(errors),
         "forecast_24h_track_mae_km": mae,
         "forecast_24h_track_rmse_km": rmse,
     }
-    metrics.update(_audit_outcomes(records))
+    metrics.update(_audit_outcomes(records, detection=False))
     return metrics
 
 
 def workflow_cases(path):
-    from tc_agent.time_utils import to_time_key
-
     cases = {}
     for record in _read_jsonl(path):
         time = to_time_key(record["time"])
@@ -327,16 +375,6 @@ def evaluate_workflows(reference, paths, threshold_km, subset_path=None):
             "threshold_km": threshold_km, "workflows": results}
 
 
-def _case_index(records):
-    cases = {}
-    for record in records:
-        key = (record["time"], record["basin"])
-        if not all(key) or key in cases:
-            raise ValueError(f"Missing or duplicate basin-time {key}")
-        cases[key] = record
-    return cases
-
-
 def _changes(pairs):
     if not pairs:
         return {"count": 0}
@@ -404,7 +442,13 @@ def main() -> None:
     parser.add_argument("--workflows", type=Path, nargs=4, help="Four workflow JSONL files for evaluation on shared matches.")
     parser.add_argument("--common-subset", type=Path, help="Save shared reference IDs as JSON.")
     parser.add_argument("--before", type=Path, help="Pre-audit JSONL for paired error comparison.")
+    parser.add_argument("--reference-manifest", type=Path,
+                        help="Independent task-specific JSONL list of expected test cases.")
     args = parser.parse_args()
+    if args.reference_manifest and args.task == "workflow":
+        parser.error("Workflow evaluation already uses --input as its reference")
+    if args.reference_manifest and args.reference_manifest.resolve() == args.input.resolve():
+        parser.error("Use an independent reference manifest")
     if args.before and args.task == "workflow":
         parser.error("--before requires a single task")
 
@@ -424,6 +468,9 @@ def main() -> None:
             metrics = evaluate_intensity(records)
         else:
             metrics = evaluate_track(records)
+        if args.reference_manifest:
+            metrics.update(_manifest_coverage(
+                records, _read_jsonl(args.reference_manifest), args.task, metrics))
         if args.before:
             metrics["recomputed"] = recompute_audit(
                 _read_jsonl(args.before), records, args.task, args.threshold_km)
