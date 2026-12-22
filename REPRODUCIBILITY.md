@@ -238,8 +238,18 @@ use the same anonymous `storm_id` values on both sides.
 - Track reads `storms` with `forecast_24h_center.lat` and `forecast_24h_center.lon`.
 
 Detection uses Hungarian matching and a 300 km true-positive threshold.
-Intensity and track report MAE and RMSE in knots and kilometers. If physics_audit entries include outcome labels (pass, improved or harmed), the evaluator also reports pass, improved, harmed, and
-net-correction rates.
+Intensity and track report MAE and RMSE in knots and kilometers.
+The evaluator rejects inconsistent counts and invalid coordinates. Omit
+`physics_audit` for unaudited runs. Otherwise provide one outcome per detection
+case or one per downstream storm with its `storm_id`. Allowed values are
+`pass`, `improved` and `harmed`. Coverage uses all expected entries in the input.
+
+Add `--before before.jsonl` to compare pre-audit predictions with the
+post-audit file supplied via `--input`. Both files need unique `time` and
+`basin` pairs and identical references. The `recomputed` section compares
+errors independently for each metric. Detection count error and total misses
+plus false alarms use all cases. Localization uses reference centers matched
+in both runs. Equal error can include changed predictions.
 
 ### Common workflow subset
 

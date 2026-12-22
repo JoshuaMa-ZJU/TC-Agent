@@ -12,7 +12,7 @@ from typing import Any, Iterable
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from tc_agent.geo import haversine_km
+from tc_agent.geo import haversine_km, validate_coordinates
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -49,9 +49,13 @@ def _storms(data, key):
 
 
 def _detections(data):
-    centers = [(float(d["center_lat"]), float(d["center_lon"]))
-               for d in _storms(data, "detections")]
-    return centers, int(data["tc_count"])
+    count = data.get("tc_count")
+    if type(count) is not int or count < 0:
+        raise ValueError("tc_count must be a nonnegative integer")
+    items = _storms(data, "detections")
+    if count != len(items):
+        raise ValueError(f"tc_count={count} but received {len(items)} detections")
+    return [validate_coordinates(d["center_lat"], d["center_lon"]) for d in items], count
 
 
 def _wind(storm, period):
@@ -68,19 +72,41 @@ def _mae_rmse(errors: Iterable[float]) -> tuple[float, float]:
     return float(np.mean(np.abs(values))), float(np.sqrt(np.mean(values**2)))
 
 
-def _audit_outcomes(records: Iterable[dict[str, Any]]) -> dict[str, float | int]:
-    counts: Counter[str] = Counter()
-    for record in records:
-        audit = record.get("physics_audit")
-        audits = audit if isinstance(audit, list) else [audit] if isinstance(audit, dict) else []
-        for item in audits:
-            if not isinstance(item, dict):
-                raise ValueError("Expected an object in physics_audit")
-            outcome = str(item.get("outcome", "")).lower()
-            if outcome:
-                counts[outcome] += 1
+def _audit_outcomes(records):
+    records = list(records)
+    enabled = any("physics_audit" in r for r in records)
+    counts = Counter()
+    expected = 0
+    seen = set()
+    for index, record in enumerate(records, 1):
+        pred = _result(record, "pred")
+        detection = "detections" in pred and "tc_count" in pred
+        ids = set() if detection else {str(s["storm_id"]) for s in pred["storms"]}
+        size = 1 if detection else len(ids)
+        expected += size
+        if not enabled:
+            continue
+        if "time" in record and "basin" in record:
+            key = (record["time"], record["basin"])
+            if key in seen:
+                raise ValueError(f"Duplicate audit case {key}")
+            seen.add(key)
+        audit = record.get("physics_audit", [])
+        items = [audit] if isinstance(audit, dict) else audit
+        if not isinstance(items, list) or len(items) != size:
+            raise ValueError(f"Record {index}: expected {size} audit entries")
+        for item in items:
+            if not isinstance(item, dict) or item.get("outcome") not in ("pass", "improved", "harmed"):
+                raise ValueError(f"Record {index}: invalid audit outcome")
+            if not detection:
+                sid = str(item.get("storm_id", ""))
+                if sid not in ids:
+                    raise ValueError(f"Record {index}: missing, unexpected or duplicate audit ID {sid!r}")
+                ids.remove(sid)
+            counts[item["outcome"]] += 1
     total = sum(counts.values())
-    result: dict[str, float | int] = {"audit_count": total}
+    result = {"audit_count": total, "audit_expected": expected,
+              "audit_coverage": total / expected if expected else math.nan}
     for outcome in ("pass", "improved", "harmed"):
         result[f"{outcome}_count"] = counts[outcome]
         result[f"{outcome}_rate"] = counts[outcome] / total if total else math.nan
@@ -88,6 +114,14 @@ def _audit_outcomes(records: Iterable[dict[str, Any]]) -> dict[str, float | int]
         (counts["improved"] - counts["harmed"]) / total if total else math.nan
     )
     return result
+
+
+def _matches(predicted, reference, threshold_km):
+    if not predicted or not reference:
+        return {}
+    distances = np.array([[haversine_km(*p, *t) for t in reference] for p in predicted])
+    return {j: float(distances[i, j]) for i, j in zip(*linear_sum_assignment(distances))
+            if distances[i, j] <= threshold_km}
 
 
 def evaluate_detection(
@@ -99,34 +133,15 @@ def evaluate_detection(
     localization_errors: list[float] = []
     true_positive = false_positive = false_negative = 0
 
-    for record in records:
-        predicted, pred_count = _detections(_result(record, "pred"))
-        reference, true_count = _detections(_result(record, "gt"))
+    for index, record in enumerate(records, 1):
+        try:
+            predicted, pred_count = _detections(_result(record, "pred"))
+            reference, true_count = _detections(_result(record, "gt"))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"Detection record {index}: {exc}") from exc
         count_errors.append(float(pred_count - true_count))
 
-        if not predicted:
-            false_negative += len(reference)
-            continue
-        if not reference:
-            false_positive += len(predicted)
-            continue
-
-        distances = np.asarray(
-            [
-                [
-                    haversine_km(*pred_storm, *true_storm)
-                    for true_storm in reference
-                ]
-                for pred_storm in predicted
-            ],
-            dtype=float,
-        )
-        rows, columns = linear_sum_assignment(distances)
-        accepted = [
-            float(distances[row, column])
-            for row, column in zip(rows, columns)
-            if distances[row, column] <= threshold_km
-        ]
+        accepted = _matches(predicted, reference, threshold_km).values()
         matched = len(accepted)
         localization_errors.extend(accepted)
         true_positive += matched
@@ -214,14 +229,7 @@ def evaluate_track(records: list[dict[str, Any]]) -> dict[str, float | int]:
         for predicted, reference in _paired_storms(record):
             pred_center = predicted["forecast_24h_center"]
             true_center = reference["forecast_24h_center"]
-            errors.append(
-                haversine_km(
-                    float(pred_center["lat"]),
-                    float(pred_center["lon"]),
-                    float(true_center["lat"]),
-                    float(true_center["lon"]),
-                )
-            )
+            errors.append(haversine_km(*coordinates(pred_center), *coordinates(true_center)))
     mae, rmse = _mae_rmse(errors)
     metrics: dict[str, float | int] = {
         "cases": len(records),
@@ -246,14 +254,13 @@ def workflow_cases(path):
             if "data_time_key" in data and data["data_time_key"] != time:
                 raise ValueError(f"{path}: inconsistent observation time at {key}")
             cases[key] = _storms(data, "storms")
+            for storm in cases[key]:
+                coordinates(storm["center"])
     return cases
 
 
 def coordinates(center):
-    y, x = float(center["lat"]), float(center["lon"])
-    if not (-90 <= y <= 90 and -180 <= x <= 360):
-        raise ValueError("Invalid storm coordinates")
-    return y, x
+    return validate_coordinates(center["lat"], center["lon"])
 
 
 def workflow_errors(pred, ref):
@@ -320,6 +327,70 @@ def evaluate_workflows(reference, paths, threshold_km, subset_path=None):
             "threshold_km": threshold_km, "workflows": results}
 
 
+def _case_index(records):
+    cases = {}
+    for record in records:
+        key = (record["time"], record["basin"])
+        if not all(key) or key in cases:
+            raise ValueError(f"Missing or duplicate basin-time {key}")
+        cases[key] = record
+    return cases
+
+
+def _changes(pairs):
+    if not pairs:
+        return {"count": 0}
+    before, after = np.asarray(pairs).T
+    improved = int(np.sum(after < before))
+    harmed = int(np.sum(after > before))
+    return {"count": len(pairs), "before_mean": float(before.mean()),
+            "after_mean": float(after.mean()), "improved": improved,
+            "harmed": harmed, "equal_error": len(pairs) - improved - harmed,
+            "net_correction_rate": (improved - harmed) / len(pairs)}
+
+
+def recompute_audit(before, after, task, threshold_km=300.0):
+    """Compare paired errors independently of stored outcome labels."""
+    old, new = _case_index(before), _case_index(after)
+    if old.keys() != new.keys():
+        raise ValueError("Different basin-times before and after auditing")
+    errors = {}
+    if task == "detection":
+        errors = {"count_absolute": [], "misses_plus_false_alarms": [], "localization_km": []}
+    for key, current in new.items():
+        previous = old[key]
+        if task == "detection":
+            refs, n = _detections(_result(current, "gt"))
+            if sorted(refs) != sorted(_detections(_result(previous, "gt"))[0]):
+                raise ValueError(f"Different detection references at {key}")
+            preds = [_detections(_result(r, "pred"))[0] for r in (previous, current)]
+            first, last = [_matches(p, refs, threshold_km) for p in preds]
+            errors["count_absolute"].append([abs(len(p) - n) for p in preds])
+            errors["misses_plus_false_alarms"].append(
+                [len(p) + n - 2 * len(m) for p, m in zip(preds, (first, last))])
+            for j in first.keys() & last.keys():
+                errors["localization_km"].append((first[j], last[j]))
+            continue
+        initial = {str(t["storm_id"]): (p, t) for p, t in _paired_storms(previous)}
+        for pred, truth in _paired_storms(current):
+            sid = str(truth["storm_id"])
+            prior, ref = initial.pop(sid, (None, None))
+            if ref != truth:
+                raise ValueError(f"Different reference at {key}, storm {sid}")
+            if task == "track":
+                center = coordinates(truth["forecast_24h_center"])
+                errors.setdefault("track_km", []).append([
+                    haversine_km(*coordinates(p["forecast_24h_center"]), *center)
+                    for p in (prior, pred)])
+            else:
+                for period in ("current", "forecast_24h"):
+                    errors.setdefault(period + "_kt", []).append([
+                        abs(_wind(p, period) - _wind(truth, period)) for p in (prior, pred)])
+        if initial:
+            raise ValueError(f"Missing storms after auditing at {key}")
+    return {name: _changes(pairs) for name, pairs in errors.items()}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task", choices=("detection", "intensity", "track", "workflow"), required=True)
@@ -332,7 +403,10 @@ def main() -> None:
     )
     parser.add_argument("--workflows", type=Path, nargs=4, help="Four workflow JSONL files for evaluation on shared matches.")
     parser.add_argument("--common-subset", type=Path, help="Save shared reference IDs as JSON.")
+    parser.add_argument("--before", type=Path, help="Pre-audit JSONL for paired error comparison.")
     args = parser.parse_args()
+    if args.before and args.task == "workflow":
+        parser.error("--before requires a single task")
 
     if args.task in ("detection", "workflow") and not (0 < args.threshold_km < math.inf):
         parser.error("--threshold-km must be positive and finite")
@@ -350,6 +424,9 @@ def main() -> None:
             metrics = evaluate_intensity(records)
         else:
             metrics = evaluate_track(records)
+        if args.before:
+            metrics["recomputed"] = recompute_audit(
+                _read_jsonl(args.before), records, args.task, args.threshold_km)
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
         parser.error(f"{args.input} ({args.task}): {exc}")
     serializable = {

@@ -35,16 +35,27 @@ def in_basin(lat: float, lon: float, basin: str) -> bool:
     return lat_min <= lat <= lat_max and lon_min <= lon360 <= lon_max
 
 
+def validate_coordinates(lat: float, lon: float) -> tuple[float, float]:
+    for value, low, high, name in ((lat, -90, 90, "latitude"), (lon, -180, 360, "longitude")):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+            raise ValueError(f"Invalid {name}: {value!r}")
+    return float(lat), float(lon)
+
+
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    lat1, lon1 = validate_coordinates(lat1, lon1)
+    lat2, lon2 = validate_coordinates(lat2, lon2)
     phi1 = math.radians(lat1)
     phi2 = math.radians(lat2)
     dphi = math.radians(lat2 - lat1)
     dlambda = math.radians(signed_lon(lon2) - signed_lon(lon1))
     a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
-    return 2 * EARTH_RADIUS_KM * math.asin(min(1.0, math.sqrt(a)))
+    return 2 * EARTH_RADIUS_KM * math.asin(min(1.0, math.sqrt(max(0.0, a))))
 
 
 def bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    lat1, lon1 = validate_coordinates(lat1, lon1)
+    lat2, lon2 = validate_coordinates(lat2, lon2)
     phi1 = math.radians(lat1)
     phi2 = math.radians(lat2)
     dlambda = math.radians(signed_lon(lon2) - signed_lon(lon1))
