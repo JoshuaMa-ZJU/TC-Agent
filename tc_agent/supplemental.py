@@ -10,7 +10,8 @@ from typing import Any
 
 from .api_downloader import ExternalDataDownloader, SupplementalDownloadRequest
 from .geo import signed_lon, haversine_km, bearing_deg, destination_point
-from .physics import apply_confidence_policy, is_blocking_issue
+from .basin_processor import select_level
+from .physics import extract_storm_center, apply_confidence_policy, is_blocking_issue
 
 
 @dataclass
@@ -72,7 +73,8 @@ class SupplementalEvidenceAgent:
         download = self.downloader.ensure_supplemental(request)
         result["download"] = download
         result["processed_paths"] = download.get("processed_paths", {})
-        result["diagnostics"] = extract_diagnostics(download.get("paths", {}), download.get("processed_paths", {}), model_output.get("storms", []))
+        result["diagnostics"] = extract_diagnostics(download.get("paths", {}), download.get("processed_paths", {}),
+                                                    model_output.get("detections" if stage == "detection" else "storms", []))
         return result
 
     def fetch_requested(
@@ -117,7 +119,8 @@ class SupplementalEvidenceAgent:
         download = self.downloader.ensure_supplemental(download_request)
         result["download"] = download
         result["processed_paths"] = download.get("processed_paths", {})
-        result["diagnostics"] = extract_diagnostics(download.get("paths", {}), download.get("processed_paths", {}), model_output.get("storms", []))
+        result["diagnostics"] = extract_diagnostics(download.get("paths", {}), download.get("processed_paths", {}),
+                                                    model_output.get("detections" if stage == "detection" else "storms", []))
         return result
 
 
@@ -235,32 +238,9 @@ def extract_era5_pressure_diagnostics(path: str, storms=()) -> dict[str, Any]:
     except Exception as exc:
         return {"available": False, "error": f"xarray unavailable: {exc}"}
     try:
-        ds = xr.open_dataset(path)
-        out: dict[str, Any] = {"available": True, "path": path, "variables": list(ds.data_vars)}
-        u_name = first_present(ds, ["u", "u_component_of_wind"])
-        v_name = first_present(ds, ["v", "v_component_of_wind"])
-        level_name = first_present_coord(ds, ["pressure_level", "level", "isobaricInhPa"])
-        if u_name and v_name and level_name:
-            u200, v200 = select_level(ds[u_name], level_name, 200), select_level(ds[v_name], level_name, 200)
-            u850, v850 = select_level(ds[u_name], level_name, 850), select_level(ds[v_name], level_name, 850)
-            if u200 is not None and v200 is not None and u850 is not None and v850 is not None:
-                shear = ((u200 - u850) ** 2 + (v200 - v850) ** 2) ** 0.5
-                out["vertical_wind_shear_200_850_ms"] = stats_da(shear)
-            u500, v500 = select_level(ds[u_name], level_name, 500), select_level(ds[v_name], level_name, 500)
-            if u500 is not None and v500 is not None:
-                if 500 in ds[level_name].values:
-                    out["steering_by_storm"] = local_steering(u500, v500, storms)
-        vort_name = first_present(ds, ["vo", "vorticity"])
-        if vort_name and level_name:
-            vo850 = select_level(ds[vort_name], level_name, 850)
-            if vo850 is not None:
-                out["low_level_vorticity_850_s-1"] = stats_da(vo850)
-        div_name = first_present(ds, ["d", "divergence"])
-        if div_name and level_name:
-            d200 = select_level(ds[div_name], level_name, 200)
-            if d200 is not None:
-                out["upper_divergence_200_s-1"] = stats_da(d200)
-        return out
+        with xr.open_dataset(path) as ds:
+            return {"available": True, "path": path, "variables": list(ds.data_vars),
+                    "by_storm": pressure_by_storm(ds, storms)}
     except Exception as exc:
         return {"available": False, "path": path, "error": str(exc)}
 
@@ -326,21 +306,20 @@ def apply_supplemental_revision(stage: str, check: dict[str, Any], supplemental:
 
 def revise_intensity_with_shear(check: dict[str, Any], pressure: dict[str, Any]) -> dict[str, Any]:
     corrected = check.get("corrected_output", {})
-    shear = pressure.get("vertical_wind_shear_200_850_ms", {}).get("mean")
-    vort = pressure.get("low_level_vorticity_850_s-1", {}).get("max_abs")
-    upper_div = pressure.get("upper_divergence_200_s-1", {}).get("mean")
-    if shear is None:
-        return check
     for storm in corrected.get("storms", []):
+        local = pressure.get("by_storm", {}).get(storm.get("storm_id"), {})
+        shear = local.get("shear_200_850_ms")
+        vort = local.get("vorticity_850_max_abs_s-1")
+        upper_div = local.get("divergence_200_s-1")
         cur = storm.get("current_intensity", {})
         fc = storm.get("forecast_24h_intensity", {})
         delta = float(fc.get("vmax_kt", 0)) - float(cur.get("vmax_kt", 0))
-        if shear >= 20.0 and delta > 0.0:
+        if shear is not None and shear >= 20.0 and delta > 0.0:
             fc["vmax_kt"] = round(float(cur.get("vmax_kt", 0)), 1)
             fc["confidence"] = min(float(fc.get("confidence", 0.5)), 0.45)
             check.setdefault("issues", []).append({"type": "very_high_shear_blocks_intensification", "severity": "high", "description": "ERA5 200-850 hPa shear is very high; removed 24h intensification and lowered forecast confidence."})
             check.setdefault("revisions", []).append("Removed 24h intensification under very high supplemental ERA5 vertical wind shear.")
-        elif shear >= 15.0 and delta > 5.0:
+        elif shear is not None and shear >= 15.0 and delta > 5.0:
             fc["vmax_kt"] = round(float(cur.get("vmax_kt", 0)) + 5.0, 1)
             fc["confidence"] = min(float(fc.get("confidence", 0.5)), 0.55)
             check.setdefault("issues", []).append({"type": "high_shear_limits_intensification", "severity": "high", "description": "ERA5 200-850 hPa shear is high; capped 24h intensification."})
@@ -355,46 +334,89 @@ def revise_intensity_with_shear(check: dict[str, Any], pressure: dict[str, Any])
     return check
 
 
-def local_steering(u, v, storms, radius_km=250.0):
-    """Average only paired, finite wind cells inside each storm's neighborhood."""
+def pressure_by_storm(ds, storms):
+    """Summarize exact-level fields in geodesic neighborhoods of each center."""
     import numpy as np
 
-    lat = first_present_coord(u, ["latitude", "lat"])
-    lon = first_present_coord(u, ["longitude", "lon"])
-    if not lat or not lon or any(u.sizes[k] > 1 for k in u.dims if k not in (lat, lon)):
+    lat = first_present_coord(ds, ["latitude", "lat"])
+    lon = first_present_coord(ds, ["longitude", "lon"])
+    level = first_present_coord(ds, ["pressure_level", "level", "isobaricInhPa"])
+    if not level or not lat or not lon or lat not in ds.coords or lon not in ds.coords:
         return {}
-    flows = {}
+
+    def field(names, hpa):
+        name = first_present(ds, names)
+        if not name:
+            return None
+        da = select_level(ds[name], level, hpa)
+        if da is None or not {lat, lon}.issubset(da.dims):
+            return None
+        other = [k for k in da.dims if k not in (lat, lon)]
+        if any(da.sizes[k] != 1 for k in other):
+            return None
+        return da.squeeze(other, drop=True) if other else da
+
+    winds = {p: (field(["u", "u_component_of_wind"], p),
+                 field(["v", "v_component_of_wind"], p)) for p in (200, 500, 850)}
+    vort = field(["vo", "vorticity"], 850)
+    div = field(["d", "divergence"], 200)
+    shear = None
+    u1, v1 = winds[200]
+    u2, v2 = winds[850]
+    if all(x is not None for x in (u1, v1, u2, v2)):
+        shear = np.hypot(u1 - u2, v1 - v2)
+    result = {}
     for storm in storms:
         sid = storm.get("storm_id")
-        center = storm.get("current_center") or storm.get("center")
+        center = extract_storm_center(storm)
         if not sid or not center:
             continue
-        y, x = float(center["lat"]), float(center["lon"])
-        h = (np.sin(np.radians(u[lat] - y) / 2) ** 2
-             + np.cos(np.radians(y)) * np.cos(np.radians(u[lat]))
-             * np.sin(np.radians(u[lon] - x) / 2) ** 2)
-        mask = (h <= math.sin(radius_km / 12742.0) ** 2) & np.isfinite(u) & np.isfinite(v)
-        if bool(mask.any()):
-            flows[sid] = {"u_mean_ms": float(u.where(mask).mean()),
-                          "v_mean_ms": float(v.where(mask).mean())}
-    return flows
+        if sid in result:
+            raise ValueError(f"Duplicate storm ID: {sid}")
+        y, x = center["lat"], center["lon"]
+        h = (np.sin(np.radians(ds[lat] - y) / 2) ** 2
+             + np.cos(np.radians(y)) * np.cos(np.radians(ds[lat]))
+             * np.sin(np.radians(ds[lon] - x) / 2) ** 2)
+        distance = 12742 * np.arcsin(np.sqrt(h.clip(0, 1)))
+        local = {}
+        u, v = winds[500]
+        if u is not None and v is not None:
+            mask = (distance <= 250) & np.isfinite(u) & np.isfinite(v)
+            if bool(mask.any()):
+                local["steering_500"] = {"u_mean_ms": float(u.where(mask).mean()),
+                                         "v_mean_ms": float(v.where(mask).mean())}
+        for key, da, radius in (("shear_200_850_ms", shear, 500),
+                                ("vorticity_850_max_abs_s-1", vort, 150),
+                                ("divergence_200_s-1", div, 250)):
+            if da is None:
+                continue
+            mask = (distance <= radius) & np.isfinite(da)
+            if bool(mask.any()):
+                data = da.where(mask)
+                local[key] = float(abs(data).max() if da is vort else data.mean())
+        result[sid] = local
+    return result
 
 
 def revise_track_with_steering(check, pressure):
-    flows = pressure.get("steering_by_storm", {})
+    histories = {row["storm_id"]: row.get("history_motion", {})
+                 for row in check.get("physics_basis", {}).get("storms", [])
+                 if row.get("storm_id")}
     for storm in check.get("corrected_output", {}).get("storms", []):
         sid = storm.get("storm_id")
+        flow = pressure.get("by_storm", {}).get(sid, {}).get("steering_500")
         cur, fc = storm.get("current_center"), storm.get("forecast_24h_center")
-        if sid not in flows or not cur or not fc:
+        if not flow or not cur or not fc:
             continue
-        u, v = flows[sid]["u_mean_ms"], flows[sid]["v_mean_ms"]
+        u, v = flow["u_mean_ms"], flow["v_mean_ms"]
         lat, lon = float(cur["lat"]), float(cur["lon"])
         old_lat, old_lon = float(fc["lat"]), float(fc["lon"])
         direction = math.degrees(math.atan2(u, v))
         y, x = destination_point(lat, lon, direction, math.hypot(u, v) * 86.4)
         gap = haversine_km(old_lat, old_lon, y, x)
         bearing = bearing_deg(lat, lon, old_lat, old_lon)
-        history = storm.get("recent_motion_bearing_deg")
+        motion = histories.get(sid, {})
+        history = motion.get("bearing_deg") if motion.get("available") else None
         opposed = (history is not None and math.hypot(u, v) > 0
                    and haversine_km(lat, lon, old_lat, old_lon) > 0
                    and all(abs(signed_lon(bearing - angle)) > 90
@@ -414,11 +436,10 @@ def revise_track_with_steering(check, pressure):
 
 def revise_detection_with_vorticity(check: dict[str, Any], pressure: dict[str, Any]) -> dict[str, Any]:
     corrected = check.get("corrected_output", {})
-    vort = pressure.get("low_level_vorticity_850_s-1", {}).get("max_abs")
-    if vort is None:
-        return check
     for det in corrected.get("detections", []):
-        if vort < 1e-5:
+        local = pressure.get("by_storm", {}).get(det.get("storm_id"), {})
+        vort = local.get("vorticity_850_max_abs_s-1")
+        if vort is not None and vort < 1e-5:
             det["confidence"] = min(float(det.get("confidence", 0.5)), 0.55)
             check.setdefault("issues", []).append({"type": "weak_low_level_vorticity", "severity": "medium", "description": "ERA5 low-level vorticity is weak near candidate center; reduced detection confidence."})
     return check
@@ -480,13 +501,6 @@ def first_present_coord(ds: Any, names: list[str]) -> str | None:
         if name in ds.coords or name in ds.dims:
             return name
     return None
-
-
-def select_level(da: Any, level_name: str, level: int) -> Any | None:
-    try:
-        return da.sel({level_name: level}, method="nearest")
-    except Exception:
-        return None
 
 
 def stats_da(da: Any) -> dict[str, float]:

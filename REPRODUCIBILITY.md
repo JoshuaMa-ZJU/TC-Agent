@@ -164,14 +164,22 @@ Inspect retrieval failures before interpreting ablations.
 
 #### Track review defaults
 
-For each storm, the auditor averages paired 500 hPa wind components within
-250 km of the current center and projects the mean wind vector forward
-24 hours. Storms without valid local winds receive no steering correction.
+ERA5 diagnostics are keyed by storm ID. The default radii are 250 km
+for mean 500 hPa steering winds, 500 km for mean 200?850 hPa shear
+magnitude, 150 km for maximum absolute 850 hPa vorticity and 250 km for
+mean 200 hPa divergence. Only finite observations at the requested pressure
+levels are used. Missing fields are omitted.
 
-The auditor proposes a blend when the forecast and steering endpoints
-differ by more than 300 km, or when the forecast direction differs by more
-than 90 degrees from both steering and recent motion. The second test
-requires a prior observation of motion (`recent_motion_bearing_deg`).
+The track check searches the basin grid from six hours earlier for a
+strict 850 hPa height minimum within 450 km of each current center. A single
+unshared low with at least 1 km of displacement provides a proxy for recent
+motion. This estimate uses the six-layer north-to-south grid and no
+best-track labels. The audit record associates each estimate with a storm ID.
+
+The steering proposal uses a 24-hour projection of the local wind. It
+triggers when endpoint disagreement exceeds 300 km or the predicted motion
+differs by more than 90 degrees from both steering and estimated motion.
+The distance test remains available if the motion estimate is missing.
 
 For an endpoint separation of `d` km, the model weight is
 `max(0.20, 0.75 * 300 / max(300, d))`. The final reviewer receives the

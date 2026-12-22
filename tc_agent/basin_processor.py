@@ -184,7 +184,13 @@ def first_present_coord(ds: Any, names: list[str]) -> str | None:
 
 def select_level(da: Any, level_name: str, level: int) -> Any | None:
     try:
-        return da.sel({level_name: level}, method="nearest")
+        if level_name not in da.coords:
+            return None
+        coord = da.coords[level_name]
+        scale = 100 if str(coord.attrs.get("units", "")).lower() == "pa" else 1
+        if coord.ndim == 0:
+            return da if float(coord) == level * scale else None
+        return da.sel({level_name: level * scale}, drop=True)
     except Exception:
         return None
 

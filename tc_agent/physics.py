@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 
+from .time_utils import parse_time
 from .geo import BASIN_BOUNDS, bearing_deg, destination_point, haversine_km, in_basin, normalize_lon_360
 
 MAX_24H_TRANSLATION_KM = 1800.0
@@ -181,6 +182,7 @@ def check_track(basin: str, result: dict[str, Any], case: dict[str, Any] | None 
         "gph_level_used_hpa": 500,
         "storms": [],
     }
+    motion = history_motion_diagnostics(case, basin, corrected.get("storms", []))
     for storm in corrected.get("storms", []):
         cur = storm.get("current_center", {})
         fc = storm.get("forecast_24h_center", {})
@@ -206,19 +208,20 @@ def check_track(basin: str, result: dict[str, Any], case: dict[str, Any] | None 
             fc["lat"], fc["lon"] = round(bounded_lat, 2), round(bounded_lon, 2)
             issues.append(issue("forecast_center_outside_basin", "medium", f"Moved the forecast endpoint to the nearest admissible point in {basin}."))
         predicted_bearing = bearing_deg(lat1, lon1, float(fc["lat"]), float(fc["lon"]))
-        history_motion = history_motion_diagnostics(case, storm, current_center={"lat": lat1, "lon": lon1})
+        history_motion = motion.get(storm.get("storm_id"), {"available": False})
         if history_motion.get("available") and dist > 150:
             angle_diff = angular_difference(predicted_bearing, float(history_motion["bearing_deg"]))
-            speed_ratio = dist / max(float(history_motion["distance_km"]), 1.0)
+            speed_ratio = dist / max(float(history_motion["persistence_24h_km"]), 1.0)
             if angle_diff > 120 and speed_ratio > 0.6:
                 storm["confidence"] = min(float(storm.get("confidence", 0.5)), 0.55)
-                issues.append(issue("forecast_motion_opposes_recent_history", "medium", "Forecast motion strongly opposes the recent observed track; reduced confidence."))
+                issues.append(issue("forecast_motion_opposes_recent_history", "medium", "Forecast motion strongly opposes the estimated recent motion; reduced confidence."))
             elif angle_diff > 80 and speed_ratio > 1.5:
                 storm["confidence"] = min(float(storm.get("confidence", 0.5)), 0.65)
                 issues.append(issue("forecast_motion_departs_from_recent_history", "low", "Forecast motion departs from recent history while moving faster than persistence; reduced confidence."))
         local = local_multimodal_diagnostics(case, basin, lat1, lon1)
         basis["storms"].append(
             {
+                "storm_id": storm.get("storm_id"),
                 "sid_hint": storm.get("sid_hint"),
                 "current_center": cur,
                 "forecast_24h_center": fc,
@@ -447,15 +450,53 @@ def coerce_center(lat: Any, lon: Any) -> dict[str, float] | None:
     return {"lat": lat_f, "lon": lon_f}
 
 
-def history_motion_diagnostics(case: dict[str, Any], storm: dict[str, Any], *, current_center: dict[str, float]) -> dict[str, Any]:
-    history = case.get("history", []) if isinstance(case, dict) else []
-    if not history:
-        return {"available": False, "reason": "no_history"}
-    return {
-        "available": False,
-        "reason": "history_ground_truth_excluded",
-        "history_cases": len(history),
-    }
+def history_motion_diagnostics(case, basin, storms):
+    """Estimate six-hour displacement from isolated 850 hPa lows, without labels."""
+    if not case.get("time_key") or basin not in BASIN_BOUNDS or not storms:
+        return {}
+    now = parse_time(case["time_key"])
+    past = next((row for row in case.get("history", [])
+                 if row.get("basin", basin) == basin and row.get("time_key")
+                 and (now - parse_time(row["time_key"])).total_seconds() == 21600), None)
+    if not past:
+        return {}
+    gph = (past.get("arrays") or {}).get("gph")
+    if gph is None:
+        gph = safe_load_array(past.get("paths", {}).get("gph"))
+    if gph is None or gph.ndim != 3 or gph.shape[0] != 6:
+        return {}
+    field = np.asarray(gph[1], dtype=float)
+    if min(field.shape) < 3:
+        return {}
+    windows = np.lib.stride_tricks.sliding_window_view(field, (3, 3))
+    mid = field[1:-1, 1:-1]
+    low = np.isfinite(mid)
+    for i, j in np.ndindex(3, 3):
+        if (i, j) != (1, 1):
+            low &= mid < windows[:, :, i, j]
+    rr, cc = np.nonzero(low)
+    south, north = BASIN_BOUNDS[basin]["lat"]
+    west, east = BASIN_BOUNDS[basin]["lon"]
+    positions = list(zip(np.linspace(north, south, field.shape[0])[rr + 1],
+                         np.linspace(west, east, field.shape[1])[cc + 1]))
+    candidates = {}
+    for storm in storms:
+        sid = storm.get("storm_id")
+        center = extract_storm_center(storm)
+        if not sid or not center:
+            continue
+        y, x = center["lat"], center["lon"]
+        nearby = [(haversine_km(a, b, y, x), a, b) for a, b in positions]
+        nearby = [p for p in nearby if p[0] <= MAX_24H_TRANSLATION_KM / 4]
+        if len(nearby) != 1:
+            continue
+        distance, a, b = nearby[0]
+        candidates.setdefault((a, b), []).append((sid, {
+            "available": True, "source": "previous_850hpa_low",
+            "bearing_deg": bearing_deg(a, b, y, x),
+            "distance_km": distance, "persistence_24h_km": 4 * distance,
+        }))
+    return dict(items[0] for items in candidates.values() if len(items) == 1 and items[0][1]["distance_km"] >= 1)
 
 
 def angular_difference(a: float, b: float) -> float:

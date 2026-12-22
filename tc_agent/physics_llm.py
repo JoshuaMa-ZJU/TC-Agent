@@ -102,7 +102,7 @@ def run_physics_llm_check(
     }
     if stage == "track":
         pressure = supplemental.get("diagnostics", {}).get("era5_pressure", {})
-        if pressure.get("steering_by_storm"):
+        if any("steering_500" in row for row in pressure.get("by_storm", {}).values()):
             proposal = revise_track_with_steering(deepcopy(rule_check), pressure)
             final_payload["steering_proposal"] = proposal["corrected_output"]
     attach_supplemental_visual_evidence(final_payload, supplemental, case)
