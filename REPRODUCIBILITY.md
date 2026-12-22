@@ -59,13 +59,13 @@ configured in `configs/data_sources.json`.
 Use `--catalog` to pass the same JSONL catalog to the teacher, SFT and GRPO
 commands. These entry points restrict initialization times to 2019-01-01
 through 2023-06-22 UTC. Forecast labels must also fall within this window.
-June 23?30 is a buffer. The test period runs from 2023-07-01 through
+June 23-30 is a buffer. The test period runs from 2023-07-01 through
 2026-03-30. If the catalog includes both periods, SFT and GRPO check
 `tc_sids` across them and stop on overlap or missing storm IDs. With a
 training-only catalog, verify test isolation separately. Use trusted NumPy
 labels and keep original storm IDs in the labels for this check.
 
-SFT and GRPO reserve 10% of eligible training basin?time keys using a
+SFT and GRPO reserve 10% of eligible training basin-time keys using a
 separate split seed (default 42). The sorted catalog keys determine membership
 before task filters or sample limits. The split is independent of training
 order (`--split-mode`) and optimizer seed. It is not grouped by storm.
@@ -197,7 +197,7 @@ Inspect retrieval failures before interpreting ablations.
 #### Track review defaults
 
 ERA5 diagnostics are keyed by storm ID. The default radii are 250 km
-for mean 500 hPa steering winds, 500 km for mean 200?850 hPa shear
+for mean 500 hPa steering winds, 500 km for mean 200-850 hPa shear
 magnitude, 150 km for maximum absolute 850 hPa vorticity and 250 km for
 mean 200 hPa divergence. Only finite observations at the requested pressure
 levels are used. Missing fields are omitted.
