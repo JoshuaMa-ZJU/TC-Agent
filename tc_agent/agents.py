@@ -12,7 +12,6 @@ from .llm_client import LLMClient
 from .physics import check_detection, check_intensity, check_track
 from .physics_llm import run_physics_llm_check
 from .prompts import DETECTION_PROMPT, INTENSITY_PROMPT, TRACK_PROMPT
-from .supplemental import SupplementalEvidenceAgent, apply_supplemental_revision
 from .time_utils import to_time_key
 
 
@@ -121,7 +120,7 @@ def data_node(state: dict[str, Any]) -> dict[str, Any]:
     agent = DataAgent()
     time_key = to_time_key(state["input_time"])
     basins = state.get("basins")
-    data = agent.get_all_basins(time_key, basins=basins, nearest=True)
+    data = agent.get_all_basins(time_key, basins=basins, nearest=False)
     trace = list(state.get("evidence_trace", []))
     for basin, case in data.items():
         if case.get("available"):
@@ -180,11 +179,12 @@ def detection_physics_node(state: dict[str, Any]) -> dict[str, Any]:
     corrected = {}
     logs = state.get("logs", [])
     trace = list(state.get("evidence_trace", []))
-    supplemental_agent = SupplementalEvidenceAgent()
+    audit = audit_mode()
     for basin, result in state["detections"].items():
-        rule_check = check_detection(basin, result, state["data"].get(basin, {}))
-        if physics_llm_enabled(state):
+        rule_check = {} if audit in {"none", "llm"} else check_detection(basin, result, state["data"].get(basin, {}))
+        if audit in {"llm", "llm_rules", "full"}:
             check = run_physics_llm_check(
+                audit=audit,
                 stage="detection",
                 basin=basin,
                 case=state["data"].get(basin, {}),
@@ -195,10 +195,9 @@ def detection_physics_node(state: dict[str, Any]) -> dict[str, Any]:
             check = confidence_only(check)
             supplemental = check.get("supplemental_evidence", {})
         else:
-            supplemental = supplemental_agent.assess_and_fetch(
-                stage="detection", basin=basin, case=state["data"].get(basin, {}), model_output=result, check=rule_check
-            )
-            check = apply_supplemental_revision("detection", rule_check, supplemental)
+            supplemental = {}
+            check = rule_check if audit == "rules" else {"corrected_output": result, "passed": True}
+        check["audit_mode"] = audit
         check["corrected_output"] = normalize_agent_result("detection", basin, check["corrected_output"])
         check["corrected_output"] = ensure_detection_storm_ids(check["corrected_output"], basin, state["data"].get(basin, {}).get("time_key"))
         checks[basin] = check
@@ -277,11 +276,12 @@ def intensity_physics_node(state: dict[str, Any]) -> dict[str, Any]:
     corrected = {}
     logs = state.get("logs", [])
     trace = list(state.get("evidence_trace", []))
-    supplemental_agent = SupplementalEvidenceAgent()
+    audit = audit_mode()
     for basin, result in state["intensities"].items():
-        rule_check = check_intensity(basin, state["data"].get(basin, {}), result)
-        if physics_llm_enabled(state):
+        rule_check = {} if audit in {"none", "llm"} else check_intensity(basin, state["data"].get(basin, {}), result)
+        if audit in {"llm", "llm_rules", "full"}:
             check = run_physics_llm_check(
+                audit=audit,
                 stage="intensity",
                 basin=basin,
                 case=state["data"].get(basin, {}),
@@ -299,10 +299,9 @@ def intensity_physics_node(state: dict[str, Any]) -> dict[str, Any]:
             check = confidence_only(check)
             supplemental = check.get("supplemental_evidence", {})
         else:
-            supplemental = supplemental_agent.assess_and_fetch(
-                stage="intensity", basin=basin, case=state["data"].get(basin, {}), model_output=result, check=rule_check
-            )
-            check = apply_supplemental_revision("intensity", rule_check, supplemental)
+            supplemental = {}
+            check = rule_check if audit == "rules" else {"corrected_output": result, "passed": True}
+        check["audit_mode"] = audit
         check["corrected_output"] = normalize_agent_result("intensity", basin, check["corrected_output"])
         check["corrected_output"] = align_storm_ids(check["corrected_output"], state["detections"].get(basin, {}).get("detections", []))
         checks[basin] = check
@@ -361,11 +360,12 @@ def track_physics_node(state: dict[str, Any]) -> dict[str, Any]:
     corrected = {}
     logs = state.get("logs", [])
     trace = list(state.get("evidence_trace", []))
-    supplemental_agent = SupplementalEvidenceAgent()
+    audit = audit_mode()
     for basin, result in state["tracks"].items():
-        rule_check = check_track(basin, result, state["data"].get(basin, {}))
-        if physics_llm_enabled(state):
+        rule_check = {} if audit in {"none", "llm"} else check_track(basin, result, state["data"].get(basin, {}))
+        if audit in {"llm", "llm_rules", "full"}:
             check = run_physics_llm_check(
+                audit=audit,
                 stage="track",
                 basin=basin,
                 case=state["data"].get(basin, {}),
@@ -388,10 +388,9 @@ def track_physics_node(state: dict[str, Any]) -> dict[str, Any]:
             check = confidence_only(check)
             supplemental = check.get("supplemental_evidence", {})
         else:
-            supplemental = supplemental_agent.assess_and_fetch(
-                stage="track", basin=basin, case=state["data"].get(basin, {}), model_output=result, check=rule_check
-            )
-            check = apply_supplemental_revision("track", rule_check, supplemental)
+            supplemental = {}
+            check = rule_check if audit == "rules" else {"corrected_output": result, "passed": True}
+        check["audit_mode"] = audit
         check["corrected_output"] = normalize_agent_result("track", basin, check["corrected_output"])
         check["corrected_output"] = align_storm_ids(check["corrected_output"], state["intensities"].get(basin, {}).get("storms", []))
         checks[basin] = check
@@ -409,12 +408,14 @@ def track_physics_node(state: dict[str, Any]) -> dict[str, Any]:
     return {"tracks": corrected, "track_checks": checks, "logs": logs, "evidence_trace": trace}
 
 
-def physics_llm_enabled(state: dict[str, Any]) -> bool:
-    override = os.getenv("TC_PHYSICS_LLM_ENABLED")
-    if override is not None:
-        return override.lower() in {"1", "true", "yes", "on"}
-    mode = state.get("mode") or os.getenv("TC_AGENT_LLM_MODE", "openai")
-    return mode.lower() in {"openai", "local_vl"}
+def audit_mode() -> str:
+    mode = os.getenv("TC_AUDIT_MODE")
+    if mode is None:
+        enabled = os.getenv("TC_PHYSICS_LLM_ENABLED", "1").lower()
+        return "full" if enabled in {"1", "true", "yes", "on"} else "rules"
+    if mode not in {"none", "rules", "llm", "llm_rules", "full"}:
+        raise ValueError(f"Unknown TC_AUDIT_MODE: {mode}")
+    return mode
 
 
 def make_storm_id(basin: str, time_key: str | None, idx: int) -> str:
@@ -580,6 +581,7 @@ def aggregate_node(state: dict[str, Any]) -> dict[str, Any]:
         }
     output = {
         "time": state.get("requested_time_key"),
+        "audit_mode": audit_mode(),
         "basins": basins_out,
         "interpretability": build_global_interpretability(state, basins_out),
         "reasoning_trace": state.get("evidence_trace", []),

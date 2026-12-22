@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -39,8 +40,90 @@ class CatalogRow:
         return parse_time(self.time_key)
 
 
+TRAIN_START = datetime(2019, 1, 1)
+TRAIN_END = datetime(2023, 6, 23)  # Exclusive
+TEST_START = datetime(2023, 7, 1)
+TEST_END = datetime(2026, 3, 31)
+
+
+def training_time(value: str) -> bool:
+    return TRAIN_START <= parse_time(value) < TRAIN_END
+
+
+def case_id(row: CatalogRow) -> str:
+    return f"{row.basin}:{to_time_key(row.time_key)}"
+
+
+def split_training_rows(rows, args):
+    """Assign validation membership before task filters, shuffling or subsampling."""
+    if not 0 <= args.eval_fraction < 1:
+        raise ValueError("--eval-fraction must be in [0, 1)")
+    groups = {"train": {}, "test": {}}
+    with Path(args.catalog).open(encoding="utf-8") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            dt = parse_time(item["time_key"])
+            if TRAIN_START <= dt < TRAIN_END:
+                group = groups["train"]
+            elif TEST_START <= dt < TEST_END:
+                group = groups["test"]
+            else:
+                continue
+            key = f"{item['basin']}:{to_time_key(dt)}"
+            if key in group:
+                raise ValueError(f"Duplicate case: {key}")
+            group[key] = item["label"]
+
+    def storm_ids(group):
+        ids = set()
+        for key, path in group.items():
+            label = load_label(remap_data_path(path))
+            sids = label["tc_sids"]
+            if len(sids) != label["tc_count"] or any(
+                str(x).strip().lower() in {"", "none", "nan"} for x in sids
+            ):
+                raise ValueError(f"Missing storm identifiers for {key}")
+            ids.update(str(x).strip() for x in sids)
+        return ids
+
+    if groups["test"]:
+        overlap = storm_ids(groups["train"]) & storm_ids(groups["test"])
+        if overlap:
+            raise ValueError(f"Training and test periods share {len(overlap)} storm IDs")
+
+    keys = sorted(groups["train"])
+    if args.validation_manifest:
+        saved = json.loads(Path(args.validation_manifest).read_text(encoding="utf-8"))
+        valid = set(saved["validation"])
+        if not valid.issubset(keys) or set(saved["train"]) != set(keys) - valid:
+            raise ValueError("Split manifest does not match training catalog")
+    else:
+        size = round(len(keys) * args.eval_fraction)
+        if args.eval_fraction and not size:
+            raise ValueError("Catalog too small for holdout. Use --eval-fraction 0 for pre-split data.")
+        valid = set(random.Random(args.split_seed).sample(keys, size))
+    train = set(keys) - valid
+    if any(case_id(row) not in groups["train"] for row in rows):
+        raise ValueError("Non-training case supplied to trainer")
+    training = [row for row in rows if case_id(row) in train]
+    if not training:
+        raise ValueError("No training cases available")
+    manifest = {"train": sorted(train), "validation": sorted(valid),
+                "split_seed": saved.get("split_seed") if args.validation_manifest else args.split_seed,
+                "test_sid_check": bool(groups["test"])}
+    output = Path(args.output_dir) / "split_manifest.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if not args.validation_manifest or output.resolve() != Path(args.validation_manifest).resolve():
+        output.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    args.eval_fraction = len(valid) / len(keys)
+    return training, [row for row in rows if case_id(row) in valid]
+
+
 class DataAgent:
-    def __init__(self, catalog_path: str | Path = DEFAULT_CATALOG, history_hours: int = 24):
+    def __init__(self, catalog_path: str | Path = DEFAULT_CATALOG, history_hours: int = 24, *, training: bool = False):
+        self.training = training
         self.catalog_path = Path(catalog_path)
         self.history_hours = history_hours
         self.rows: list[CatalogRow] = []
@@ -52,7 +135,7 @@ class DataAgent:
         if not self.catalog_path.exists():
             raise FileNotFoundError(f"Missing data catalog: {self.catalog_path}")
         self._load_catalog_file(self.catalog_path)
-        if DEFAULT_DOWNLOADED_CATALOG.exists():
+        if not self.training and DEFAULT_DOWNLOADED_CATALOG.exists():
             self._load_catalog_file(DEFAULT_DOWNLOADED_CATALOG)
         for basin in self.by_basin:
             self.by_basin[basin].sort(key=lambda r: r.dt)
@@ -62,6 +145,8 @@ class DataAgent:
             if not line.strip():
                 continue
             raw = json.loads(line)
+            if self.training and not training_time(raw["time_key"]):
+                continue
             paths = {
                 key: remap_data_path(raw[key])
                 for key in ["image", "gph", "sst", "label", "image_doc", "gph_doc", "sst_doc"]
@@ -72,25 +157,26 @@ class DataAgent:
             self.by_key[(row.time_key, row.basin)] = row
             self.by_basin.setdefault(row.basin, []).append(row)
 
-    def resolve_case(self, time_value: str, basin: str, nearest: bool = True, tolerance_hours: float = 6.0) -> CatalogRow | None:
+    def resolve_case(self, time_value: str, basin: str, nearest: bool = False, tolerance_hours: float = 6.0) -> CatalogRow | None:
         time_key = to_time_key(time_value)
         exact = self.by_key.get((time_key, basin))
         if exact or not nearest:
             return exact
         target = parse_time(time_key)
-        candidates = self.by_basin.get(basin, [])
-        if not candidates:
+        candidates = (r for r in self.by_basin.get(basin, []) if r.dt <= target)
+        latest = max(candidates, key=lambda r: r.dt, default=None)
+        if latest is None or target - latest.dt > timedelta(hours=tolerance_hours):
             return None
-        nearest_row = min(candidates, key=lambda r: abs((r.dt - target).total_seconds()))
-        delta_h = abs((nearest_row.dt - target).total_seconds()) / 3600.0
-        return nearest_row if delta_h <= tolerance_hours else None
+        return latest
 
-    def get_all_basins(self, time_value: str, basins: list[str] | None = None, nearest: bool = True) -> dict[str, Any]:
+    def get_all_basins(self, time_value: str, basins: list[str] | None = None, nearest: bool = False) -> dict[str, Any]:
         time_key = to_time_key(time_value)
         selected = basins or BASINS
         out: dict[str, Any] = {}
         for basin in selected:
             row = self.resolve_case(time_key, basin, nearest=nearest)
+            if row is not None and row.dt > parse_time(time_key):
+                raise ValueError(f"Future observation for {basin} at {time_key}")
             if row is None:
                 fallback = self.try_external_fallback(time_key, basin)
                 if fallback.get("downloaded") and fallback.get("paths"):

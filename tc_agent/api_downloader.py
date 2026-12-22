@@ -44,8 +44,7 @@ class SupplementalDownloadRequest:
 class ExternalDataDownloader:
     """GRIDSAT/ERA5 fallback and supplemental downloader.
 
-    Downloads are enabled by default; set TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD=0
-    to disable them.
+    Downloads are disabled by default. Set TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD=1 to enable them.
     ERA5 uses cdsapi and reads credentials from ~/.cdsapirc or CDSAPI_URL/CDSAPI_KEY.
     GRIDSAT uses TC_GRIDSAT_ROOT_URL when provided; otherwise it falls back to
     the public NCEI GridSat-B1 access root.
@@ -71,7 +70,7 @@ class ExternalDataDownloader:
         if not self.enabled:
             raise RuntimeError(
                 "External data fallback is disabled by TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD=0. "
-                "Unset it or set TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD=1 after configuring GRIDSAT and ERA5 credentials."
+                "Set TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD=1 after configuring GRIDSAT and ERA5 credentials."
             )
         supplemental = SupplementalDownloadRequest(
             time_key=request.time_key,
@@ -153,7 +152,7 @@ class ExternalDataDownloader:
         }
         if not self.enabled:
             result["messages"].append(
-                "Supplemental download was requested but disabled by TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD=0. Unset it or set TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD=1 and configure CDS/GRIDSAT credentials."
+                "Supplemental download was requested but disabled by TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD=0. Set TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD=1 and configure CDS/GRIDSAT credentials."
             )
             return result
 
@@ -291,6 +290,9 @@ def serializable_job(job: dict[str, Any]) -> dict[str, Any]:
             return {"messages": [f"ERA5 single-level download failed: {exc}"]}
 
     def download_gridsat(self, request: SupplementalDownloadRequest) -> dict[str, Any]:
+        dt = parse_time_key(request.time_key)
+        if dt.hour % 3 or dt.minute or dt.second:
+            return {"messages": ["No exact GridSat observation at this initialization time."]}
         path = self.supplemental_dir(request) / "gridsat.nc"
         if path.exists() and path.stat().st_size > 0:
             return {"path": str(path), "messages": [f"Using cached GRIDSAT file: {path}"]}
@@ -298,7 +300,6 @@ def serializable_job(job: dict[str, Any]) -> dict[str, Any]:
             import requests
         except Exception as exc:
             return {"messages": [f"requests unavailable for GRIDSAT download: {exc}"]}
-        dt = parse_time_key(request.time_key)
         url = gridsat_url(dt)
         try:
             with requests.get(url, stream=True, timeout=180) as response:
@@ -357,7 +358,9 @@ def gridsat_url(dt: datetime) -> str:
         "https://www.ncei.noaa.gov/data/geostationary-ir-channel-brightness-temperature-gridsat-b1/access",
     ).rstrip("/")
                                                                            
-    hour = int(round(dt.hour / 3) * 3) % 24
+    if dt.hour % 3 or dt.minute or dt.second:
+        raise ValueError("GridSat requires an exact three-hour timestamp")
+    hour = dt.hour
     return f"{root}/{dt:%Y}/GRIDSAT-B1.{dt:%Y.%m.%d}.{hour:02d}.v02r01.nc"
 
 

@@ -55,7 +55,7 @@ def main() -> None:
     failed_done = load_done(failures_path) if args.resume and args.skip_existing_failures else set()
 
     processor, model = load_model(args)
-    agent = DataAgent(catalog_path=args.catalog, history_hours=args.history_hours)
+    agent = DataAgent(catalog_path=args.catalog, history_hours=args.history_hours, training=True)
     rows = load_rows(args)
 
     written = 0
@@ -269,7 +269,7 @@ def load_rows(args: argparse.Namespace) -> list[ReasoningRow | CatalogRow]:
             stage = args.stage
             forecast_hours = args.forecast_hours
 
-        agent = DataAgent(catalog_path=args.catalog, history_hours=args.history_hours)
+        agent = DataAgent(catalog_path=args.catalog, history_hours=args.history_hours, training=True)
         rows = filter_rows_with_targets(agent, rows, ForecastArgs)
         if args.stage == "intensity":
             expanded = []

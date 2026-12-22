@@ -233,21 +233,116 @@ def evaluate_track(records: list[dict[str, Any]]) -> dict[str, float | int]:
     return metrics
 
 
+def workflow_cases(path):
+    from tc_agent.time_utils import to_time_key
+
+    cases = {}
+    for record in _read_jsonl(path):
+        time = to_time_key(record["time"])
+        for basin, data in record["basins"].items():
+            key = (time, basin)
+            if key in cases:
+                raise ValueError(f"{path}: duplicate basin-time {key}")
+            if "data_time_key" in data and data["data_time_key"] != time:
+                raise ValueError(f"{path}: inconsistent observation time at {key}")
+            cases[key] = _storms(data, "storms")
+    return cases
+
+
+def coordinates(center):
+    y, x = float(center["lat"]), float(center["lon"])
+    if not (-90 <= y <= 90 and -180 <= x <= 360):
+        raise ValueError("Invalid storm coordinates")
+    return y, x
+
+
+def workflow_errors(pred, ref):
+    p, t = pred["forecast_24h"], ref["forecast_24h"]
+    errors = [abs(float(a["intensity"]["vmax_kt"]) - float(b["intensity"]["vmax_kt"]))
+              for a, b in ((pred, ref), (p, t))]
+    errors.append(haversine_km(*coordinates(p["center"]), *coordinates(t["center"])))
+    if not all(math.isfinite(x) for x in errors):
+        raise ValueError("Non-finite downstream error")
+    return errors
+
+
+def evaluate_workflows(reference, paths, threshold_km, subset_path=None):
+    truth = workflow_cases(reference)
+    eligible = {}
+    for key, storms in truth.items():
+        for storm in storms:
+            if not isinstance(storm["eligible"], bool):
+                raise ValueError("Reference eligibility must be boolean")
+            if storm["eligible"]:
+                sid = storm["storm_id"]
+                uid = (*key, sid)
+                if not sid or uid in eligible:
+                    raise ValueError(f"Missing or duplicate reference ID at {key}")
+                eligible[uid] = storm
+    if not eligible:
+        raise ValueError("No eligible reference instances")
+
+    matches = {}
+    for path in paths:
+        name = Path(path).stem
+        if name in matches:
+            raise ValueError("Use unique workflow file stems")
+        cases = workflow_cases(path)
+        if cases.keys() != truth.keys():
+            raise ValueError(f"{path}: expected the same basin-times as the reference")
+        hits = matches[name] = {}
+        for key, refs in truth.items():
+            preds = cases[key]
+            if not preds or not refs:
+                continue
+            distances = np.array([
+                [haversine_km(*coordinates(p["center"]), *coordinates(t["center"]))
+                 for t in refs] for p in preds])
+            for i, j in zip(*linear_sum_assignment(distances)):
+                if distances[i, j] <= threshold_km and refs[j]["eligible"]:
+                    hits[(*key, refs[j]["storm_id"])] = preds[i]
+
+    common = sorted(set(eligible).intersection(*matches.values()))
+    if not common:
+        raise ValueError("No storms matched by all workflows")
+    results = {}
+    for name, hits in matches.items():
+        errors = [workflow_errors(hits[k], eligible[k]) for k in common]
+        current, intensity, track = np.mean(errors, axis=0).tolist()
+        results[name] = {"matched": len(hits), "coverage_pct": 100 * len(hits) / len(eligible),
+                         "current_intensity_mae_kt": current, "forecast_24h_intensity_mae_kt": intensity,
+                         "forecast_24h_track_mae_km": track}
+    if subset_path:
+        if subset_path.resolve() in {p.resolve() for p in [reference, *paths]}:
+            raise ValueError("Subset output cannot overwrite an input")
+        subset_path.write_text(json.dumps(common, indent=2), encoding="utf-8")
+    return {"basin_times": len(truth), "eligible": len(eligible), "common": len(common),
+            "threshold_km": threshold_km, "workflows": results}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--task", choices=("detection", "intensity", "track"), required=True)
+    parser.add_argument("--task", choices=("detection", "intensity", "track", "workflow"), required=True)
     parser.add_argument("--input", type=Path, required=True, help="Result JSONL file.")
     parser.add_argument(
         "--threshold-km",
         type=float,
         default=300.0,
-        help="Detection matching threshold; used only for detection.",
+        help="Detection matching threshold; used for detection and workflow coverage.",
     )
+    parser.add_argument("--workflows", type=Path, nargs=4, help="Four workflow JSONL files for Table 5.")
+    parser.add_argument("--common-subset", type=Path, help="Save shared reference IDs as JSON.")
     args = parser.parse_args()
 
-    if args.task == "detection" and not (0 < args.threshold_km < math.inf):
+    if args.task in ("detection", "workflow") and not (0 < args.threshold_km < math.inf):
         parser.error("--threshold-km must be positive and finite")
     try:
+        if args.task == "workflow":
+            if not args.workflows:
+                parser.error("Workflow evaluation requires --workflows")
+            print(json.dumps(evaluate_workflows(args.input, args.workflows, args.threshold_km,
+                                                args.common_subset), indent=2, allow_nan=False))
+            return
         records = _read_jsonl(args.input)
         if args.task == "detection":
             metrics = evaluate_detection(records, threshold_km=args.threshold_km)

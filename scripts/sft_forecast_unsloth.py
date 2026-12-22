@@ -19,6 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from tc_agent.data_agent import split_training_rows, training_time
 from tc_agent.data_agent import CatalogRow, DataAgent, build_intensity_case_package, build_llm_case_package
 from tc_agent.llm_client import sanitize_model_payload
 from tc_agent.geo import bearing_deg, haversine_km
@@ -46,11 +47,9 @@ def main(stage: str | None = None, default_output_dir: str | None = None) -> Non
         ) from exc
 
     rows = load_rows(args.catalog, args.max_samples, args.seed, args.split_mode)
-    split = int(len(rows) * (1.0 - args.eval_fraction))
-    train_rows_raw = rows[: max(1, split)]
-    eval_rows_raw = rows[max(1, split) :] if args.eval_fraction > 0 else []
+    train_rows_raw, eval_rows_raw = split_training_rows(rows, args)
 
-    agent = DataAgent(catalog_path=args.catalog, history_hours=args.history_hours)
+    agent = DataAgent(catalog_path=args.catalog, history_hours=args.history_hours, training=True)
     reasoning_targets = load_reasoning_targets(args.reasoning_labels, args.stage)
     if args.require_reasoning_labels:
         train_rows_raw = [row for row in train_rows_raw if row_has_reasoning(args.stage, row, reasoning_targets)]
@@ -140,7 +139,9 @@ def parse_args(stage: str | None, default_output_dir: str | None) -> argparse.Na
     parser.add_argument("--reasoning-labels", default=None)
     parser.add_argument("--require-reasoning-labels", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--max-samples", type=int, default=0)
-    parser.add_argument("--eval-fraction", type=float, default=0.0)
+    parser.add_argument("--eval-fraction", type=float, default=0.1)
+    parser.add_argument("--split-seed", type=int, default=42)
+    parser.add_argument("--validation-manifest", help="Reuse a split_manifest.json instead of sampling.")
     parser.add_argument("--split-mode", choices=["sequential", "shuffle"], default="sequential")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--history-hours", type=int, default=24)
@@ -294,6 +295,8 @@ def load_rows(catalog_path: str, max_samples: int, seed: int, split_mode: str) -
         if not line.strip():
             continue
         raw = json.loads(line)
+        if not training_time(raw["time_key"]):
+            continue
         paths = {k: raw[k] for k in ["image", "gph", "sst", "label", "image_doc", "gph_doc", "sst_doc"]}
         rows.append(CatalogRow(time_key=raw["time_key"], basin=raw["basin"], paths=paths))
     if split_mode == "shuffle":
@@ -400,6 +403,8 @@ def label_items(case: dict[str, Any]) -> list[dict[str, Any]]:
 
 def future_label_items(agent: DataAgent, row: CatalogRow, forecast_hours: int) -> list[dict[str, Any]]:
     future_key = (row.dt + timedelta(hours=forecast_hours)).strftime("%Y%m%d_%H%M")
+    if not training_time(future_key):
+        return []
     future_row = agent.by_key.get((future_key, row.basin))
     if future_row is None:
         return []

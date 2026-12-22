@@ -10,7 +10,7 @@ from .llm_client import LLMClient
 from .physical_rules import rules_for_stage
 from .physics import apply_confidence_policy, is_blocking_issue
 from .prompts import PHYSICS_FINAL_PROMPT, PHYSICS_REVIEW_PROMPT
-from .supplemental import SupplementalEvidenceAgent
+from .supplemental import SupplementalEvidenceAgent, revise_track_with_steering
 
 
 RuleCheckFn = Callable[..., dict[str, Any]]
@@ -18,6 +18,7 @@ RuleCheckFn = Callable[..., dict[str, Any]]
 
 def run_physics_llm_check(
     *,
+    audit: str = "full",
     stage: str,
     basin: str,
     case: dict[str, Any],
@@ -35,6 +36,27 @@ def run_physics_llm_check(
         rule_check,
         upstream_context=upstream_context,
     )
+    if audit in {"llm", "llm_rules"}:
+        payload.pop("available_tools")
+        if audit == "llm":
+            for key in ("physical_rules", "deterministic_rule_check", "dataset_evidence_guidance"):
+                payload.pop(key)
+            payload["output_contract"]["physics_basis"] = "Evidence supporting the decision"
+        prompt = (
+            "Review the prediction and rationale using the supplied inputs. "
+            "Retain supported predictions and correct unsupported ones. "
+            "Return a JSON object following output_contract, preserving storm IDs. "
+            "No external data are available."
+        )
+        if audit == "llm_rules":
+            prompt += " Apply the supplied physical rules and deterministic checks."
+        raw = client.chat_json(prompt, payload)
+        if not isinstance(raw.get("corrected_output"), dict):
+            raise ValueError("Audit response lacks corrected_output")
+        if audit == "llm":
+            return raw
+        return normalize_check(stage, raw, model_output)
+
     try:
         review = client.chat_json(PHYSICS_REVIEW_PROMPT, payload)
     except Exception as exc:
@@ -78,6 +100,11 @@ def run_physics_llm_check(
         "initial_physics_llm_review": review,
         "supplemental_evidence": supplemental,
     }
+    if stage == "track":
+        pressure = supplemental.get("diagnostics", {}).get("era5_pressure", {})
+        if pressure.get("steering_by_storm"):
+            proposal = revise_track_with_steering(deepcopy(rule_check), pressure)
+            final_payload["steering_proposal"] = proposal["corrected_output"]
     attach_supplemental_visual_evidence(final_payload, supplemental, case)
     try:
         final = client.chat_json(PHYSICS_FINAL_PROMPT, final_payload)

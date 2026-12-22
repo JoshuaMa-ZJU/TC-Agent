@@ -29,6 +29,7 @@ from scripts.sft_forecast_unsloth import build_target_bundle, filter_rows_with_t
 from scripts.sft_forecast_unsloth import load_reasoning_targets as load_forecast_reasoning_targets
 from scripts.sft_forecast_unsloth import load_rows as load_forecast_rows
 from scripts.sft_forecast_unsloth import prune_payload_image_assets, select_temporal_image_inputs
+from tc_agent.data_agent import split_training_rows
 from tc_agent.data_agent import CatalogRow, DataAgent, build_intensity_case_package, build_llm_case_package
 from tc_agent.llm_client import sanitize_model_payload
 from tc_agent.prompts import INTENSITY_PROMPT, TRACK_PROMPT
@@ -56,9 +57,9 @@ def main(stage: str | None = None, default_output_dir: str | None = None, reward
         ) from exc
 
     rows = build_rows(args)
-    agent = DataAgent(catalog_path=args.catalog, history_hours=args.history_hours)
+    agent = DataAgent(catalog_path=args.catalog, history_hours=args.history_hours, training=True)
     args.reasoning_targets = load_reasoning_targets_for_stage(args)
-    train_rows, eval_rows = split_rows(rows, args)
+    train_rows, eval_rows = split_training_rows(rows, args)
     if args.require_reasoning_labels:
         train_rows = [row for row in train_rows if row_has_reasoning(args.stage, row, args.reasoning_targets)]
         eval_rows = [row for row in eval_rows if row_has_reasoning(args.stage, row, args.reasoning_targets)]
@@ -161,7 +162,9 @@ def parse_args(stage: str | None, default_output_dir: str | None) -> argparse.Na
     parser.add_argument("--reasoning-labels", default=None)
     parser.add_argument("--require-reasoning-labels", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--max-samples", type=int, default=0)
-    parser.add_argument("--eval-fraction", type=float, default=0.0)
+    parser.add_argument("--eval-fraction", type=float, default=0.1)
+    parser.add_argument("--split-seed", type=int, default=42)
+    parser.add_argument("--validation-manifest", help="Reuse a split_manifest.json instead of sampling.")
     parser.add_argument("--split-mode", choices=["sequential", "shuffle"], default="sequential")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--history-hours", type=int, default=24)
@@ -249,13 +252,6 @@ def build_rows(args: argparse.Namespace) -> list[CatalogRow]:
     if args.stage == "detection":
         return load_detection_rows(args.catalog, positive_only=False, max_samples=args.max_samples, seed=args.seed, split_mode=args.split_mode)
     return load_forecast_rows(args.catalog, max_samples=args.max_samples, seed=args.seed, split_mode=args.split_mode)
-
-
-def split_rows(rows: list[CatalogRow], args: argparse.Namespace) -> tuple[list[CatalogRow], list[CatalogRow]]:
-    split = int(len(rows) * (1.0 - args.eval_fraction))
-    train_rows = rows[: max(1, split)]
-    eval_rows = rows[max(1, split) :] if args.eval_fraction > 0 else []
-    return train_rows, eval_rows
 
 
 def build_grpo_example(
@@ -546,9 +542,9 @@ def write_manifest(args: argparse.Namespace, rows: list[CatalogRow], train_rows:
 
 def reward_description(stage: str) -> str:
     if stage == "detection":
-        return "Format gate, then count reward and localization reward in [0, 1], plus Qwen CoT judge reward; default weights are format=1, each task component=2, cot=1."
+        return "Format gate, then count reward and localization reward in [0, 1], plus Qwen CoT judge reward; default weights are format=1, mean task reward=2, cot=1."
     if stage == "intensity":
-        return "Format gate, then current-vmax and 24h-forecast-vmax rewards in [0, 1], plus Qwen CoT judge reward; default weights are format=1, each task component=2, cot=1."
+        return "Format gate, then current-vmax and 24h-forecast-vmax rewards in [0, 1], plus Qwen CoT judge reward; default weights are format=1, mean task reward=2, cot=1."
     return "Format gate, then 24h forecast-center haversine reward in [0, 1], plus Qwen CoT judge reward; default weights are format=1, task=2, cot=1."
 
 

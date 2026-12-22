@@ -1,4 +1,13 @@
 {
+  "split": {
+    "train_start": "2019-01-01",
+    "train_end_inclusive": "2023-06-22",
+    "test_start": "2023-07-01",
+    "test_end_inclusive": "2026-03-30",
+    "eval_fraction": 0.1,
+    "split_seed": 42,
+    "unit": "basin-time"
+  },
   "hardware": {
     "gpu_type": "NVIDIA H800",
     "gpu_count": 4

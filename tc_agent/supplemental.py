@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .api_downloader import ExternalDataDownloader, SupplementalDownloadRequest
-from .geo import signed_lon
+from .geo import signed_lon, haversine_km, bearing_deg, destination_point
 from .physics import apply_confidence_policy, is_blocking_issue
 
 
@@ -72,7 +72,7 @@ class SupplementalEvidenceAgent:
         download = self.downloader.ensure_supplemental(request)
         result["download"] = download
         result["processed_paths"] = download.get("processed_paths", {})
-        result["diagnostics"] = extract_diagnostics(download.get("paths", {}), download.get("processed_paths", {}))
+        result["diagnostics"] = extract_diagnostics(download.get("paths", {}), download.get("processed_paths", {}), model_output.get("storms", []))
         return result
 
     def fetch_requested(
@@ -117,7 +117,7 @@ class SupplementalEvidenceAgent:
         download = self.downloader.ensure_supplemental(download_request)
         result["download"] = download
         result["processed_paths"] = download.get("processed_paths", {})
-        result["diagnostics"] = extract_diagnostics(download.get("paths", {}), download.get("processed_paths", {}))
+        result["diagnostics"] = extract_diagnostics(download.get("paths", {}), download.get("processed_paths", {}), model_output.get("storms", []))
         return result
 
 
@@ -212,14 +212,14 @@ def extract_centers(stage: str, model_output: dict[str, Any]) -> list[dict[str, 
     return centers
 
 
-def extract_diagnostics(paths: dict[str, str], processed_paths: dict[str, str] | None = None) -> dict[str, Any]:
+def extract_diagnostics(paths: dict[str, str], processed_paths: dict[str, str] | None = None, storms=()) -> dict[str, Any]:
     diagnostics: dict[str, Any] = {}
     processed_paths = processed_paths or {}
     if processed_paths:
         diagnostics["processed_artifacts"] = processed_paths
     era5_path = paths.get("era5_pressure")
     if era5_path:
-        diagnostics["era5_pressure"] = extract_era5_pressure_diagnostics(era5_path)
+        diagnostics["era5_pressure"] = extract_era5_pressure_diagnostics(era5_path, storms)
     single_path = paths.get("era5_single")
     if single_path:
         diagnostics["era5_single"] = extract_era5_single_diagnostics(single_path)
@@ -229,7 +229,7 @@ def extract_diagnostics(paths: dict[str, str], processed_paths: dict[str, str] |
     return diagnostics
 
 
-def extract_era5_pressure_diagnostics(path: str) -> dict[str, Any]:
+def extract_era5_pressure_diagnostics(path: str, storms=()) -> dict[str, Any]:
     try:
         import xarray as xr
     except Exception as exc:
@@ -248,7 +248,8 @@ def extract_era5_pressure_diagnostics(path: str) -> dict[str, Any]:
                 out["vertical_wind_shear_200_850_ms"] = stats_da(shear)
             u500, v500 = select_level(ds[u_name], level_name, 500), select_level(ds[v_name], level_name, 500)
             if u500 is not None and v500 is not None:
-                out["steering_flow_500"] = {"u_mean_ms": float(u500.mean(skipna=True)), "v_mean_ms": float(v500.mean(skipna=True))}
+                if 500 in ds[level_name].values:
+                    out["steering_by_storm"] = local_steering(u500, v500, storms)
         vort_name = first_present(ds, ["vo", "vorticity"])
         if vort_name and level_name:
             vo850 = select_level(ds[vort_name], level_name, 850)
@@ -354,39 +355,60 @@ def revise_intensity_with_shear(check: dict[str, Any], pressure: dict[str, Any])
     return check
 
 
-def revise_track_with_steering(check: dict[str, Any], pressure: dict[str, Any]) -> dict[str, Any]:
-    corrected = check.get("corrected_output", {})
-    steering = pressure.get("steering_flow_500", {})
-    u = steering.get("u_mean_ms")
-    v = steering.get("v_mean_ms")
-    if u is None or v is None:
-        return check
-    for storm in corrected.get("storms", []):
-        cur = storm.get("current_center", {})
-        fc = storm.get("forecast_24h_center", {})
-        if not cur or not fc:
+def local_steering(u, v, storms, radius_km=250.0):
+    """Average only paired, finite wind cells inside each storm's neighborhood."""
+    import numpy as np
+
+    lat = first_present_coord(u, ["latitude", "lat"])
+    lon = first_present_coord(u, ["longitude", "lon"])
+    if not lat or not lon or any(u.sizes[k] > 1 for k in u.dims if k not in (lat, lon)):
+        return {}
+    flows = {}
+    for storm in storms:
+        sid = storm.get("storm_id")
+        center = storm.get("current_center") or storm.get("center")
+        if not sid or not center:
             continue
-        lat = float(cur.get("lat"))
-                                                                
-        dlat = (float(v) * 86400.0) / 111000.0
-        denom = max(25000.0, 111000.0 * math.cos(math.radians(lat)))
-        dlon = (float(u) * 86400.0) / denom
-        steered_lat = lat + dlat
-        steered_lon = signed_lon(float(cur.get("lon")) + dlon)
-        old_lat, old_lon = float(fc.get("lat")), float(fc.get("lon"))
-        model_weight = track_model_weight(storm, check.get("issues", []))
-        steering_weight = 1.0 - model_weight
-        fc["lat"] = round(model_weight * old_lat + steering_weight * steered_lat, 2)
-        fc["lon"] = round(signed_lon(model_weight * old_lon + steering_weight * steered_lon), 2)
-        storm["steering_blend"] = {
-            "model_weight": round(model_weight, 2),
-            "era5_500hpa_steering_weight": round(steering_weight, 2),
-            "era5_steered_center": {"lat": round(steered_lat, 2), "lon": round(steered_lon, 2)},
-        }
-        if steering_weight >= 0.5:
-            storm["confidence"] = min(float(storm.get("confidence", 0.5)), 0.65)
-            check.setdefault("issues", []).append({"type": "track_forecast_reweighted_to_era5_steering", "severity": "medium", "description": "Track forecast was strongly reweighted toward ERA5 500 hPa steering because confidence or motion consistency was limited."})
-    check.setdefault("revisions", []).append("Blended 24h track forecast with supplemental ERA5 500 hPa steering flow using confidence-aware weights.")
+        y, x = float(center["lat"]), float(center["lon"])
+        h = (np.sin(np.radians(u[lat] - y) / 2) ** 2
+             + np.cos(np.radians(y)) * np.cos(np.radians(u[lat]))
+             * np.sin(np.radians(u[lon] - x) / 2) ** 2)
+        mask = (h <= math.sin(radius_km / 12742.0) ** 2) & np.isfinite(u) & np.isfinite(v)
+        if bool(mask.any()):
+            flows[sid] = {"u_mean_ms": float(u.where(mask).mean()),
+                          "v_mean_ms": float(v.where(mask).mean())}
+    return flows
+
+
+def revise_track_with_steering(check, pressure):
+    flows = pressure.get("steering_by_storm", {})
+    for storm in check.get("corrected_output", {}).get("storms", []):
+        sid = storm.get("storm_id")
+        cur, fc = storm.get("current_center"), storm.get("forecast_24h_center")
+        if sid not in flows or not cur or not fc:
+            continue
+        u, v = flows[sid]["u_mean_ms"], flows[sid]["v_mean_ms"]
+        lat, lon = float(cur["lat"]), float(cur["lon"])
+        old_lat, old_lon = float(fc["lat"]), float(fc["lon"])
+        direction = math.degrees(math.atan2(u, v))
+        y, x = destination_point(lat, lon, direction, math.hypot(u, v) * 86.4)
+        gap = haversine_km(old_lat, old_lon, y, x)
+        bearing = bearing_deg(lat, lon, old_lat, old_lon)
+        history = storm.get("recent_motion_bearing_deg")
+        opposed = (history is not None and math.hypot(u, v) > 0
+                   and haversine_km(lat, lon, old_lat, old_lon) > 0
+                   and all(abs(signed_lon(bearing - angle)) > 90
+                           for angle in (direction, float(history))))
+        if gap <= 300 and not opposed:
+            continue
+        weight = track_model_weight(gap)
+        fc["lat"] = round(weight * old_lat + (1 - weight) * y, 2)
+        fc["lon"] = round(signed_lon(old_lon + (1 - weight) * signed_lon(x - old_lon)), 2)
+        storm["steering_blend"] = {"model_weight": weight, "gap_km": round(gap, 2),
+                                   "era5_steered_center": {"lat": y, "lon": x}}
+        check.setdefault("issues", []).append({
+            "type": "steering_disagreement", "severity": "medium",
+            "description": f"{sid}: blended forecast with local 500 hPa steering."})
     return check
 
 
@@ -402,23 +424,8 @@ def revise_detection_with_vorticity(check: dict[str, Any], pressure: dict[str, A
     return check
 
 
-def track_model_weight(storm: dict[str, Any], issues: list[dict[str, Any]]) -> float:
-    try:
-        confidence = float(storm.get("confidence", 0.5))
-    except Exception:
-        confidence = 0.5
-    if confidence >= 0.75:
-        weight = 0.7
-    elif confidence >= 0.6:
-        weight = 0.55
-    elif confidence >= 0.3:
-        weight = 0.35
-    else:
-        weight = 0.2
-    issue_text = " ".join(str(x.get("type", "")) for x in issues)
-    if any(key in issue_text for key in ["forecast_motion_opposes_recent_history", "forecast_motion_departs_from_recent_history", "track_speed_too_high"]):
-        weight = min(weight, 0.35)
-    return max(0.2, min(0.75, weight))
+def track_model_weight(gap_km: float) -> float:
+    return max(0.20, 0.75 * 300.0 / max(300.0, gap_km))
 
 
 def compact_output_for_supplemental(stage: str, output: dict[str, Any]) -> dict[str, Any]:

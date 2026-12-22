@@ -18,6 +18,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from tc_agent.data_agent import split_training_rows, training_time
 from tc_agent.data_agent import CatalogRow, DataAgent, build_llm_case_package
 from tc_agent.llm_client import sanitize_model_payload
 from tc_agent.prompts import DETECTION_PROMPT
@@ -75,10 +76,8 @@ def main() -> None:
     rows = load_rows(args.catalog, args.positive_only, args.max_samples, args.seed, args.split_mode)
     if args.require_reasoning_labels:
         rows = [row for row in rows if row_key("detection", row) in reasoning_targets]
-    split = int(len(rows) * (1.0 - args.eval_fraction))
-    train_rows = rows[: max(1, split)]
-    eval_rows = rows[max(1, split) :] if args.eval_fraction > 0 else []
-    agent = DataAgent(catalog_path=args.catalog, history_hours=0)
+    train_rows, eval_rows = split_training_rows(rows, args)
+    agent = DataAgent(catalog_path=args.catalog, history_hours=0, training=True)
     train_dataset = DetectionUnslothDataset(agent, train_rows, args.max_images, reasoning_targets)
     eval_dataset = DetectionUnslothDataset(agent, eval_rows, args.max_images, reasoning_targets) if eval_rows else None
 
@@ -136,7 +135,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--require-reasoning-labels", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--max-samples", type=int, default=0)
     parser.add_argument("--positive-only", action="store_true")
-    parser.add_argument("--eval-fraction", type=float, default=0.0)
+    parser.add_argument("--eval-fraction", type=float, default=0.1)
+    parser.add_argument("--split-seed", type=int, default=42)
+    parser.add_argument("--validation-manifest", help="Reuse a split_manifest.json instead of sampling.")
     parser.add_argument("--split-mode", choices=["sequential", "shuffle"], default="sequential")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-images", type=int, default=8)
@@ -210,6 +211,8 @@ def load_rows(catalog_path: str, positive_only: bool, max_samples: int, seed: in
         if not line.strip():
             continue
         raw = json.loads(line)
+        if not training_time(raw["time_key"]):
+            continue
         paths = {k: raw[k] for k in ["image", "gph", "sst", "label", "image_doc", "gph_doc", "sst_doc"]}
         label = load_label(paths["label"])
         if positive_only and int(label.get("tc_count", 0)) <= 0:

@@ -52,7 +52,42 @@ For the Transformers backend, replace `--backend vllm` with `--backend transform
 Prepare one JSON object per line in `data/data_catalog.jsonl`, following the
 catalog schema documented in `README.md`. Set `TC_AGENT_CATALOG` to that file
 and `TC_AGENT_DATA_ROOT` to the processed-data root. The temporal protocol is
-configured in `configs/data_sources.json`; split training and test cases chronologically. Randomly hold out 10% of the training data for validation. Save the selected case IDs and reuse them for reward selection and baseline input comparisons.
+configured in `configs/data_sources.json`.
+
+### Time boundaries and validation
+
+Use `--catalog` to pass the same JSONL catalog to the teacher, SFT and GRPO
+commands. These entry points restrict initialization times to 2019-01-01
+through 2023-06-22 UTC. Forecast labels must also fall within this window.
+June 23?30 is a buffer. The test period runs from 2023-07-01 through
+2026-03-30. If the catalog includes both periods, SFT and GRPO check
+`tc_sids` across them and stop on overlap or missing storm IDs. With a
+training-only catalog, verify test isolation separately. Use trusted NumPy
+labels and keep original storm IDs in the labels for this check.
+
+SFT and GRPO reserve 10% of eligible training basin?time keys using a
+separate split seed (default 42). The sorted catalog keys determine membership
+before task filters or sample limits. The split is independent of training
+order (`--split-mode`) and optimizer seed. It is not grouped by storm.
+The teacher can generate targets for both partitions. Only training rows
+enter the optimizer. Holding out rows does not enable periodic evaluation.
+
+```bash
+python scripts/sft_detection_unsloth.py --catalog data/data_catalog.jsonl --output-dir outputs/detection --split-seed 42
+python scripts/sft_track_unsloth.py --catalog data/data_catalog.jsonl --validation-manifest outputs/detection/split_manifest.json
+```
+
+Reuse `split_manifest.json` for the other SFT and GRPO runs, reward selection
+and baseline input comparisons. Its `train` and `validation` arrays contain
+`BASIN:YYYYMMDD_HHMM` keys. IDs describe the parent partition before task
+eligibility filters. The manifest overrides the sampling options. With an
+already partitioned training catalog, use `--eval-fraction 0` to avoid a second
+holdout and evaluate on the separate validation set. To reproduce a specific split, pass its saved case IDs via `--validation-manifest`.
+
+Inference requires exact catalog timestamps by default. Only explicit
+`nearest=True` lookups can substitute an earlier case within six hours.
+Check the timestamps inside processed files and regenerate any older caches
+created by rounding observation times before evaluating.
 
 The public data inputs are GridSat-B1, ERA5, and IBTrACS. External retrieval is
 disabled by default. To allow missing GridSat or ERA5 fields to be fetched,
@@ -103,6 +138,45 @@ The final JSON contains audited storm objects, task reasoning, audit records,
 and provenance. The model-facing payload is separated from labels and removes
 absolute times, date-bearing paths, and official storm identifiers.
 
+### Audit ablations (Table 3)
+
+Keep the task checkpoints, case list and decoding settings fixed. Select one
+`TC_AUDIT_MODE` per run. The output records the selected mode.
+
+| Mode | Audit |
+|---|---|
+| `none` | Pass through the predictions without review |
+| `rules` | Deterministic checks only |
+| `llm` | One review without explicit rules or deterministic results |
+| `llm_rules` | One review with explicit rules and deterministic results |
+| `full` | Rules and review with optional retrieval and a second review |
+
+```bash
+for mode in none rules llm llm_rules full; do
+  TC_AUDIT_MODE="$mode" python -m tc_agent.cli --time 20240820_0000 --basin WP --output "outputs/$mode.json"
+done
+```
+
+Use complete local inputs and the same cached evidence or provider settings.
+Only full review requests supplemental evidence. Online retrieval requires
+`TC_AGENT_ENABLE_EXTERNAL_DOWNLOAD=1` and appropriate provider credentials.
+Inspect retrieval failures before interpreting ablations.
+
+#### Track review defaults
+
+For each storm, the auditor averages paired 500 hPa wind components within
+250 km of the current center and projects the mean wind vector forward
+24 hours. Storms without valid local winds receive no steering correction.
+
+The auditor proposes a blend when the forecast and steering endpoints
+differ by more than 300 km, or when the forecast direction differs by more
+than 90 degrees from both steering and recent motion. The second test
+requires a prior observation of motion (`recent_motion_bearing_deg`).
+
+For an endpoint separation of `d` km, the model weight is
+`max(0.20, 0.75 * 300 / max(300, d))`. The final reviewer receives the
+proposed endpoint alongside the evidence.
+
 ## 5. Evaluation
 
 Recompute task metrics from result JSONL files with:
@@ -126,6 +200,31 @@ use the same anonymous `storm_id` values on both sides.
 Detection uses Hungarian matching and a 300 km true-positive threshold.
 Intensity and track report MAE and RMSE in knots and kilometers. If physics_audit entries include outcome labels (pass, improved or harmed), the evaluator also reports pass, improved, harmed, and
 net-correction rates.
+
+### Common workflow subset (Table 5)
+
+```bash
+python -m scripts.evaluate_results --task workflow --input reference.jsonl --workflows baseline1.jsonl baseline2.jsonl baseline3.jsonl tc_agent.jsonl --common-subset common.json
+```
+
+Use one compact CLI output per line in each prediction file. All four files
+must cover exactly the same basin-times as the reference, with distinct file
+stems. Use empty storm lists for genuine zero detections. A missing case is
+an error. For other systems, convert predictions to the same workflow schema.
+Reference example with synthetic values:
+
+```json
+{"time":"20240820_0000","basins":{"WP":{"storms":[{"storm_id":"ref1","eligible":true,"center":{"lat":15,"lon":130},"intensity":{"vmax_kt":60},"forecast_24h":{"center":{"lat":16,"lon":128},"intensity":{"vmax_kt":65}}}]}}}
+```
+
+Supply all reference centers. Mark eligibility from the joint task split
+before matching. Match within each basin-time using minimum total haversine
+distance, then retain pairs within 300 km. Coverage uses all eligible references.
+Intersect matched (time, basin, reference ID) keys across the four systems
+before computing MAEs. Missing forecasts on the intersection are errors.
+The paper reports 2,113 basin-times, 2,855 eligible instances and a shared
+subset of 2,456. The evaluator computes these counts from the supplied files.
+The oracle experiment needs separate predictions with reference upstream inputs.
 
 ## 6. Expected artifacts
 

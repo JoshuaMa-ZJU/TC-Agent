@@ -153,6 +153,8 @@ diagnostics needed for a second review.
 
 ## Physical Consistency Audit
 
+See [audit modes](REPRODUCIBILITY.md#audit-ablations-table-3) and [workflow evaluation](REPRODUCIBILITY.md#common-workflow-subset-table-5) for Tables 3 and 5.
+
 `tc_agent/physical_rules.py` is the single rule catalog used by the audit
 workflow. It records the same task-dependent checks, thresholds, and numerical
 revision directions applied to:
@@ -168,6 +170,11 @@ decoding and returns schema-conforming JSON. If evidence is insufficient, the
 agent can request selected ERA5 diagnostics and perform a second audit.
 
 ## Reasoning-Aligned Training
+
+Use the same catalog across stages. SFT and GRPO reserve 10% of training
+cases for validation and save the split in each output directory. See
+[time boundaries and validation](REPRODUCIBILITY.md#time-boundaries-and-validation)
+for the date filters, manifest reuse and pre-split catalogs.
 
 ### Teacher reasoning
 
