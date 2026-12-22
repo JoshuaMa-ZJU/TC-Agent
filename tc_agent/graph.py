@@ -20,7 +20,7 @@ from .schemas import WorkflowState
 
 
 def build_graph():
-    """Compile the online data-to-forecast workflow described in the paper."""
+    """Compile the online data-to-forecast workflow."""
 
     graph = StateGraph(WorkflowState)
     graph.add_node("data_agent", data_node)

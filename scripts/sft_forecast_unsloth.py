@@ -144,7 +144,7 @@ def parse_args(stage: str | None, default_output_dir: str | None) -> argparse.Na
     parser.add_argument("--validation-manifest", help="Reuse a split_manifest.json instead of sampling.")
     parser.add_argument("--split-mode", choices=["sequential", "shuffle"], default="sequential")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--history-hours", type=int, default=24)
+    parser.add_argument("--history-hours", type=int, choices=(24,), default=24)
     parser.add_argument("--forecast-hours", type=int, default=24)
     parser.add_argument("--max-images", type=int, default=15)
     parser.add_argument("--gph-level-hpa", type=int, default=500)
@@ -260,7 +260,7 @@ class ForecastUnslothDataset(torch.utils.data.Dataset):
         user_text = (
             prompt
             + "\nUse the attached images as primary multimodal inputs. "
-            + f"For each available time, use satellite image, SST heatmap, and GPH {self.args.gph_level_hpa} hPa heatmap; the sequence includes current plus up to four historical times. "
+            + f"For each available time, use satellite image, SST heatmap, and GPH {self.args.gph_level_hpa} hPa heatmap; the sequence includes current plus the observations at -24, -18, -12 and -6 hours. "
             + "The JSON payload lists attached image IDs, modalities, units, GPH levels, and relative historical observations. Absolute times and storm identities are withheld.\n\n"
             + json.dumps(sanitize_model_payload(payload), ensure_ascii=False)
         )
@@ -333,6 +333,8 @@ def prune_payload_image_assets(payload: Any, selected_ids: set[str]) -> None:
 def filter_rows_with_targets(agent: DataAgent, rows: list[CatalogRow], args: argparse.Namespace) -> list[CatalogRow]:
     kept = []
     for row in rows:
+        if len(agent.get_history_rows(row)) != 4:
+            continue
         case = load_light_case(row)
         bundle = build_target_bundle(agent, row, case, args)
         storms = bundle["target"].get("storms", [])
@@ -365,9 +367,11 @@ def build_target_bundle(agent: DataAgent, row: CatalogRow, case: dict[str, Any],
     future = future_label_items(agent, row, args.forecast_hours)
     eligible = []
     for idx, item in enumerate(current):
+        if sum(x["sid_hint"] == item["sid_hint"] for x in current) != 1:
+            continue
         if item["vmax_kt"] is None:
             continue
-        future_item = match_future_item(item, future, idx)
+        future_item = match_future_item(item, future)
         if future_item is None or future_item["vmax_kt"] is None:
             continue
         eligible.append((idx, item, future_item))
@@ -411,13 +415,12 @@ def future_label_items(agent: DataAgent, row: CatalogRow, forecast_hours: int) -
     return label_items(load_light_case(future_row))
 
 
-def match_future_item(current: dict[str, Any], future: list[dict[str, Any]], idx: int) -> dict[str, Any] | None:
+def match_future_item(current, future):
     sid = current.get("sid_hint")
-    if sid:
-        for item in future:
-            if item.get("sid_hint") == sid:
-                return item
-    return future[idx] if idx < len(future) else None
+    if not sid or str(sid).strip().lower() in {"", "nan", "none"}:
+        return None
+    matches = [item for item in future if item.get("sid_hint") == sid]
+    return matches[0] if len(matches) == 1 else None
 
 
 def detection_input(case: dict[str, Any], eligible: list[tuple[int, dict[str, Any], dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -491,6 +494,8 @@ def track_target(case: dict[str, Any], eligible: list[tuple[int, dict[str, Any],
 
 
 def wrap_reasoning_target(stage: str, results: dict[str, Any], teacher_target: dict[str, Any] | None = None) -> dict[str, Any]:
+    if teacher_target and teacher_target.get("results") != results:
+        raise ValueError("Teacher targets differ from the current case. Regenerate the reasoning labels.")
     if teacher_target and isinstance(teacher_target.get("reasoning"), dict):
         return {"reasoning": teacher_target["reasoning"], "results": results}
     if stage == "intensity":

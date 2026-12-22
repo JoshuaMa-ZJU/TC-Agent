@@ -42,7 +42,7 @@ def detection_grpo_reward(completions: list[Any], *, target_json: list[str] | st
     for index, (completion, target_text) in enumerate(zip(completions, targets, strict=True)):
         pred = parse_completion_json(completion)
         target = parse_json_loose(target_text)
-        if not isinstance(pred, dict) or not isinstance(target, dict) or not valid_agent_format(pred, "detection"):
+        if not isinstance(pred, dict) or not isinstance(target, dict) or not valid_agent_format(pred, "detection", target):
             rewards.append(0.0)
             continue
         task_rewards = detection_reward_components(pred, target, count_scale=2.0, distance_scale_km=500.0)

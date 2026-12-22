@@ -30,7 +30,7 @@ reasoning must be an object with exactly these keys:
   "current_intensity_analysis": "Explain the current intensity estimate for the input storm_id. Relate vmax_kt to visible structure, thermal support, environmental consistency, and confidence. If image evidence appears weaker or stronger than the estimate, explain the cautious interpretation instead of inventing unsupported diagnostics.",
   "forecast_intensity_analysis": "Explain the 24h intensity forecast for the input storm_id using current structure, SST support, 500 hPa environmental context, and visual history. Treat rapid intensification or rapid weakening cautiously unless multiple signals support it."
 }
-results must contain only the numeric/task result with key storms, containing exactly one item for the input detection.
+results must contain only the numeric/task result with keys basin and storms, containing exactly one item for the input detection.
 Each storm in results must include storm_id copied exactly from the corresponding input detection, center, current_intensity, and forecast_24h_intensity.
 current_intensity and forecast_24h_intensity must include vmax_kt and confidence.
 Do not infer or output dates, storm names, official identifiers, or sid_hint.
@@ -48,8 +48,9 @@ reasoning must be an object with exactly these keys:
   "motion_tendency_analysis": "Infer the 24h motion tendency from historical persistence and 500 hPa GPH/environmental context. Explain whether turning, acceleration, slowing, basin-boundary motion, or boundary crossing is physically plausible. Use GPH as broad steering context rather than claiming exact wind vectors unless wind data are provided.",
   "forecast_track_analysis": "Explain the 24h forecast center for each storm_id. Relate forecast latitude/longitude to expected direction, speed, confidence, basin plausibility, cross-equatorial constraints, and the normal 24h translation-distance limit of about 1800 km."
 }
-results must contain only the numeric/task result with key storms, one item per input storm.
+results must contain only the numeric/task result with keys basin and storms, one item per input storm.
 Each storm in results must include storm_id copied exactly from the corresponding input storm, current_center, forecast_24h_center, motion, confidence.
+Motion must contain direction_deg and speed_kt. Centers must contain lat and lon. Confidence must be a number from 0 to 1.
 Do not infer or output dates, storm names, official identifiers, or sid_hint.
 Do not put numeric/task results outside results, and do not add evidence fields or extra keys.
 """

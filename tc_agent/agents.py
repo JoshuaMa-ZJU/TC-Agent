@@ -100,6 +100,37 @@ def compact_audit(check: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def shared_state_mode():
+    mode = os.getenv("TC_SHARED_STATE_MODE", "full")
+    if mode not in {"full", "no_reasoning", "none"}:
+        raise ValueError(f"Unknown shared state mode: {mode}")
+    return mode
+
+
+def downstream_payload(payload, ids):
+    """Ablate task prompts after crop construction. Auditors retain their inputs."""
+    mode = shared_state_mode()
+    if mode == "full":
+        return payload
+    if mode == "no_reasoning":
+        for entry in payload["upstream_context"].values():
+            entry.pop("reasoning_summary", None)
+        if "intensity" in payload:
+            payload["intensity"] = state_without_reasoning(payload["intensity"])
+        return payload
+
+    def strip(value):
+        if isinstance(value, dict):
+            return {k: strip(v) for k, v in value.items()
+                    if k not in {"upstream_context", "detections", "intensity",
+                                 "crop_geometry", "crop_window"}}
+        if isinstance(value, list):
+            return [strip(x) for x in value]
+        return value
+
+    return {**strip(payload), "storm_ids": ids}
+
+
 def build_upstream_context(*stages: tuple[str, dict[str, Any], dict[str, Any] | None]) -> dict[str, Any]:
     """Provide downstream tools with compact, audited context without passing the full workflow trace."""
 
@@ -237,9 +268,10 @@ def intensity_node(state: dict[str, Any]) -> dict[str, Any]:
             payload = build_intensity_case_package(case, single_detection, include_label=False, gph_levels_hpa=[500])
             payload["detections"] = single_detection
             payload["upstream_context"] = build_upstream_context(
-                ("detection", single_detection, state.get("detection_checks", {}).get(basin))
+                ("detection", {**single_detection, "reasoning": detection.get("reasoning", "")},
+                 state.get("detection_checks", {}).get(basin))
             )
-            single_result = client.chat_json(INTENSITY_PROMPT, payload)
+            single_result = client.chat_json(INTENSITY_PROMPT, downstream_payload(payload, [det["storm_id"]]))
             single_result = normalize_agent_result("intensity", basin, single_result)
             single_result = align_storm_ids(single_result, [det])
             storm_results.extend(single_result.get("storms", []))
@@ -335,7 +367,7 @@ def track_node(state: dict[str, Any]) -> dict[str, Any]:
             ("detection", state.get("detections", {}).get(basin, {}), state.get("detection_checks", {}).get(basin)),
             ("intensity", intensity, state.get("intensity_checks", {}).get(basin)),
         )
-        result = client.chat_json(TRACK_PROMPT, payload)
+        result = client.chat_json(TRACK_PROMPT, downstream_payload(payload, [x["storm_id"] for x in intensity["storms"]]))
         result = normalize_agent_result("track", basin, result)
         result = align_storm_ids(result, intensity.get("storms", []))
         tracks[basin] = result
@@ -488,10 +520,11 @@ def remove_evidence_fields(value: Any) -> Any:
 def ensure_detection_storm_ids(result: dict[str, Any], basin: str, time_key: str | None) -> dict[str, Any]:
     detections = result.get("detections", [])
     seen: set[str] = set()
-    for idx, det in enumerate(detections):
-        storm_id = str(det.get("storm_id") or "").strip()
+    for det in detections:
+        storm_id = str(det.get("storm_id") or "").strip().upper()
         if not re.fullmatch(rf"{re.escape(basin)}-\d{{3}}", storm_id, flags=re.IGNORECASE) or storm_id in seen:
-            storm_id = make_storm_id(basin, time_key, idx)
+            storm_id = next(make_storm_id(basin, time_key, i) for i in range(len(detections))
+                            if make_storm_id(basin, time_key, i) not in seen)
         det["storm_id"] = storm_id
         seen.add(storm_id)
     result["tc_count"] = len(detections)
@@ -499,16 +532,12 @@ def ensure_detection_storm_ids(result: dict[str, Any], basin: str, time_key: str
 
 
 def align_storm_ids(result: dict[str, Any], source_items: list[dict[str, Any]]) -> dict[str, Any]:
-    source_by_id = {item.get("storm_id"): item for item in source_items if item.get("storm_id")}
-    unused_ids = [item.get("storm_id") for item in source_items if item.get("storm_id")]
-    seen: set[str] = set()
-    for idx, storm in enumerate(result.get("storms", [])):
-        storm_id = str(storm.get("storm_id") or "").strip()
-        if not storm_id or storm_id not in source_by_id or storm_id in seen:
-            storm_id = unused_ids[idx] if idx < len(unused_ids) else storm_id
-        if storm_id:
-            storm["storm_id"] = storm_id
-            seen.add(storm_id)
+    expected = [item.get("storm_id") for item in source_items]
+    actual = [item.get("storm_id") for item in result.get("storms", [])]
+    if (not all(isinstance(x, str) and x for x in expected + actual)
+            or len(set(expected)) != len(expected) or len(actual) != len(expected)
+            or set(actual) != set(expected)):
+        raise ValueError("Missing, duplicate or unexpected downstream storm IDs")
     return result
 
 
@@ -532,8 +561,8 @@ def aggregate_node(state: dict[str, Any]) -> dict[str, Any]:
         track_by_id = index_by_storm_id(track_storms)
         for idx, det in enumerate(detection.get("detections", [])):
             storm_id = det.get("storm_id")
-            intensity = intensity_by_id.get(storm_id) or (intensity_storms[idx] if idx < len(intensity_storms) else {})
-            track = track_by_id.get(storm_id) or (track_storms[idx] if idx < len(track_storms) else {})
+            intensity = intensity_by_id[storm_id]
+            track = track_by_id[storm_id]
             cur_i = intensity.get("current_intensity", {})
             fc_i = intensity.get("forecast_24h_intensity", {})
             fc_c = track.get("forecast_24h_center", {})
@@ -582,6 +611,7 @@ def aggregate_node(state: dict[str, Any]) -> dict[str, Any]:
     output = {
         "time": state.get("requested_time_key"),
         "audit_mode": audit_mode(),
+        "shared_state_mode": shared_state_mode(),
         "basins": basins_out,
         "interpretability": build_global_interpretability(state, basins_out),
         "reasoning_trace": state.get("evidence_trace", []),

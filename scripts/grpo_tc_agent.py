@@ -167,7 +167,7 @@ def parse_args(stage: str | None, default_output_dir: str | None) -> argparse.Na
     parser.add_argument("--validation-manifest", help="Reuse a split_manifest.json instead of sampling.")
     parser.add_argument("--split-mode", choices=["sequential", "shuffle"], default="sequential")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--history-hours", type=int, default=24)
+    parser.add_argument("--history-hours", type=int, choices=(24,), default=24)
     parser.add_argument("--forecast-hours", type=int, default=24)
     parser.add_argument("--max-images", type=int, default=None)
     parser.add_argument(
@@ -318,7 +318,7 @@ def build_grpo_example(
         user_text = (
             prompt_text
             + "\nUse the attached images as primary multimodal inputs. "
-            + f"For each available time, use satellite image, SST heatmap, and GPH {args.gph_level_hpa} hPa heatmap; the sequence includes current plus up to four historical times. "
+            + f"For each available time, use satellite image, SST heatmap, and GPH {args.gph_level_hpa} hPa heatmap; the sequence includes current plus the observations at -24, -18, -12 and -6 hours. "
             + "The JSON payload lists attached image IDs, modalities, units, GPH levels, and relative historical observations. Absolute times and storm identities are withheld. "
             + compact_reasoning_instruction(args.stage, args.compact_rl_reasoning)
             + "Reward is zero if the output is not valid JSON or does not follow the required schema.\n\n"
@@ -468,6 +468,8 @@ def patch_generate_unused_mm_kwargs(model: Any) -> None:
 
 
 def wrap_reasoning_target(stage: str, results: dict[str, Any], teacher_target: dict[str, Any] | None = None) -> dict[str, Any]:
+    if teacher_target and teacher_target.get("results") != results:
+        raise ValueError("Teacher targets differ from the current case. Regenerate the reasoning labels.")
     if teacher_target and isinstance(teacher_target.get("reasoning"), dict):
         return {"reasoning": teacher_target["reasoning"], "results": results}
     templates = {

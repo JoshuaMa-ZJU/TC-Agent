@@ -51,6 +51,11 @@ def main() -> None:
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     failures_path = Path(args.failures_output) if args.failures_output else out_path.with_suffix(out_path.suffix + ".failed")
+    if args.resume and out_path.exists():
+        with out_path.open(encoding="utf-8") as records:
+            for line in records:
+                if line.strip() and json.loads(line).get("teacher_target_mode", "guided") != args.teacher_target_mode:
+                    raise ValueError("Cannot resume teacher labels from another target mode")
     done = load_done(out_path) if args.resume else set()
     failed_done = load_done(failures_path) if args.resume and args.skip_existing_failures else set()
 
@@ -87,11 +92,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model-path", default=os.getenv("TC_REASONING_MODEL_PATH", DEFAULT_MODEL_PATH))
     parser.add_argument("--catalog", default=DEFAULT_CATALOG)
     parser.add_argument("--output", default=None)
+    parser.add_argument("--teacher-target-mode", choices=("guided", "blind"), default="guided")
     parser.add_argument("--failures-output", default=None, help="JSONL path for generations that fail quality checks.")
     parser.add_argument("--max-samples", type=int, default=0)
     parser.add_argument("--split-mode", choices=["sequential", "shuffle"], default="sequential")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--history-hours", type=int, default=24)
+    parser.add_argument("--history-hours", type=int, choices=(24,), default=24)
     parser.add_argument("--forecast-hours", type=int, default=24)
     parser.add_argument("--max-images", type=int, default=15)
     parser.add_argument("--gph-level-hpa", type=int, default=500)
@@ -120,7 +126,10 @@ def parse_args() -> argparse.Namespace:
     )
     args = parser.parse_args()
     if args.output is None:
-        args.output = str(Path(DEFAULT_OUTPUT_DIR) / f"{args.stage}.jsonl")
+        folder = Path(DEFAULT_OUTPUT_DIR)
+        if args.teacher_target_mode == "blind":
+            folder = folder / "blind"
+        args.output = str(folder / f"{args.stage}.jsonl")
     return args
 
 
@@ -442,9 +451,10 @@ def prepare_record_request(args: argparse.Namespace, agent: DataAgent, row: Cata
             image_inputs = select_image_inputs(payload.pop("_image_inputs", []), args)
             payload["intensity"] = bundle["track_input_intensity"]
 
-    prompt = build_prompt(args.stage, payload, target)
+    guidance = target if args.teacher_target_mode == "guided" else None
+    prompt = build_prompt(args.stage, payload, guidance)
     images = [item["_pil_image"] for item in image_inputs if isinstance(item.get("_pil_image"), Image.Image)]
-    return {"prompt": prompt, "images": images, "target": target, "payload": payload}
+    return {"prompt": prompt, "images": images, "guidance": guidance, "target": target, "payload": payload}
 
 
 def run_generation_with_retries(
@@ -459,10 +469,10 @@ def run_generation_with_retries(
     prompt = request["prompt"]
     for attempt in range(args.max_retries + 1):
         raw = generate_json(processor, model, prompt, request["images"], args)
-        reasoning = sanitize_reasoning(parse_reasoning_response(raw) or default_reasoning(args.stage), request["target"], args.stage)
+        reasoning = sanitize_reasoning(parse_reasoning_response(raw) or default_reasoning(args.stage), request["guidance"] or {}, args.stage)
         if isinstance(reasoning, str):
-            reasoning = polish_reasoning(reasoning, request["target"], args.stage)
-        quality_warnings = reasoning_quality_warnings(reasoning_text(reasoning), request["target"], args.stage, request["payload"])
+            reasoning = polish_reasoning(reasoning, request["guidance"] or {}, args.stage)
+        quality_warnings = reasoning_quality_warnings(reasoning_text(reasoning), request["guidance"] or {}, args.stage, request["payload"])
         if not quality_warnings:
             break
         prompt = build_retry_prompt(prompt, quality_warnings)
@@ -491,10 +501,10 @@ def run_generation_batch_with_retries(
         retry_indices: list[int] = []
         for idx, raw in zip(active, raw_texts):
             request = requests[idx]
-            reasoning = sanitize_reasoning(parse_reasoning_response(raw) or default_reasoning(args.stage), request["target"], args.stage)
+            reasoning = sanitize_reasoning(parse_reasoning_response(raw) or default_reasoning(args.stage), request["guidance"] or {}, args.stage)
             if isinstance(reasoning, str):
-                reasoning = polish_reasoning(reasoning, request["target"], args.stage)
-            quality_warnings = reasoning_quality_warnings(reasoning_text(reasoning), request["target"], args.stage, request["payload"])
+                reasoning = polish_reasoning(reasoning, request["guidance"] or {}, args.stage)
+            quality_warnings = reasoning_quality_warnings(reasoning_text(reasoning), request["guidance"] or {}, args.stage, request["payload"])
             outputs[idx] = (raw, reasoning, quality_warnings)
             if quality_warnings and attempt < args.max_retries:
                 prompts[idx] = build_retry_prompt(prompts[idx], quality_warnings)
@@ -518,13 +528,21 @@ def generation_record(
         "storm_index": getattr(row, "storm_index", None),
         "ok": True,
         "model_path": args.model_path,
+        "teacher_target_mode": args.teacher_target_mode,
         "target": wrap_target(reasoning, target),
         "quality_warnings": quality_warnings,
     }
 
 
-def build_prompt(stage: str, payload: dict[str, Any], target: dict[str, Any]) -> str:
+def build_prompt(stage: str, payload: dict[str, Any], target: dict[str, Any] | None) -> str:
     reasoning_schema = reasoning_schema_for_stage(stage)
+    guidance = ""
+    if target is not None:
+        guidance = (
+            "Use the fixed alignment data to support the correct result. "
+            "Never mention or copy its exact values.\n"
+            + json.dumps(sanitize_model_payload(target), ensure_ascii=False)
+        )
     return (
         "You generate final teacher-label reasoning for a tropical cyclone multimodal LLM agent.\n\n"
         "STRICT OUTPUT FORMAT:\n"
@@ -542,16 +560,14 @@ def build_prompt(stage: str, payload: dict[str, Any], target: dict[str, Any]) ->
         "For multi-storm cases, cover all listed storms by grouping similar systems when needed instead of writing long storm-by-storm mini-essays. "
         "Every field must end with a complete sentence and final punctuation. "
         "Write like finished scientific case-note sections, not like image inspection notes or a working draft. "
-        "Use the attached satellite, SST, and GPH images together with the case metadata and alignment data below. "
+        "Use the attached satellite, SST, and GPH images together with the case metadata below. "
         f"{gph_stage_guidance(stage)} "
-        "The alignment data is fixed and is provided only so the explanation supports the correct result. "
-        "Never mention that alignment data exists, and never quote exact task-result values from it. "
         "Physical threshold values used as general meteorological knowledge, such as warm SST support for tropical cyclones, are allowed.\n"
         f"{structured_stage_guidance(stage)}\n"
         "For multi-storm cases, describe each listed storm separately using qualitative location or structural descriptions, not storm_id strings. "
         "The fields must include both supporting and contradictory signals when present, and must be specific to this case rather than generic.\n\n"
         "FORBIDDEN IN THE REASONING STRING:\n"
-        "Do not include exact latitude, longitude, storm count, wind, motion, confidence, storm_id, or sid_hint values from the alignment data. "
+        "Do not include exact latitude, longitude, storm count, wind, motion, confidence, storm_id, or sid_hint values. "
         "Do not include the words or phrases prompt, schema, JSON, target, reference, ground truth, label, alignment data, private object, quality check, validator, draft, checklist, payload, image_assets, image number, low resolution, user, provided answer, or fixed result. "
         "Do not write self-talk, visual-debug notes, or command-style wording such as I should, I need to, I have to, let's, assume, identify, discuss, note, confirm, explain why, justify, ensure, draft, apply, check, conclude with, look at, looking at, image 1, image 2, GPH images, thumbnail, blurry, maybe, step, reasoning, conclusion, candidate:, satellite:, SST:, or GPH:. "
         "Do not enumerate evidence as numbered items or pressure-level checklists; synthesize the satellite, SST, and GPH evidence into natural scientific prose. "
@@ -559,7 +575,7 @@ def build_prompt(stage: str, payload: dict[str, Any], target: dict[str, Any]) ->
         "Return exactly the required JSON shape and nothing else.\n\n"
         f"Task stage: {stage}\n"
         f"Case payload:\n{json.dumps(sanitize_model_payload(payload), ensure_ascii=False)}\n\n"
-        f"Alignment data for internal use only. Do not mention it or copy exact values from it:\n{json.dumps(sanitize_model_payload(target), ensure_ascii=False)}\n"
+        f"{guidance}"
     )
 
 
@@ -1163,6 +1179,7 @@ def select_image_inputs(image_inputs: list[dict[str, Any]], args: argparse.Names
 def empty_record(args: argparse.Namespace, row: CatalogRow, target: dict[str, Any]) -> dict[str, Any]:
     return {
         "stage": args.stage,
+        "teacher_target_mode": args.teacher_target_mode,
         "time_key": row.time_key,
         "basin": row.basin,
         "storm_index": getattr(row, "storm_index", None),

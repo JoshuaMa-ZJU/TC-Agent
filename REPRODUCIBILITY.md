@@ -4,9 +4,9 @@ To score existing predictions, follow the [CPU example](README.md#evaluate-a-sam
 and skip to section 5. Training requires the processed data, split manifests,
 teacher labels and model weights. These artifacts are not bundled with the code.
 
-## Paper-to-code map
+## Module overview
 
-| Paper component | Implementation |
+| Component | Implementation |
 | --- | --- |
 | Lifecycle orchestration and shared storm state | `tc_agent/graph.py`, `tc_agent/agents.py`, `tc_agent/schemas.py` |
 | Data lookup, temporal alignment, basin fields, and storm crops | `tc_agent/data_agent.py`, `tc_agent/basin_processor.py`, `configs/data_sources.json` |
@@ -138,7 +138,39 @@ The final JSON contains audited storm objects, task reasoning, audit records,
 and provenance. The model-facing payload is separated from labels and removes
 absolute times, date-bearing paths, and official storm identifiers.
 
-### Audit ablations (Table 3)
+### Forecast eligibility and teacher supervision
+
+Forecast training requires the same unique SID at initialization and at the
+forecast horizon. Cases without all four basin observations at -24, -18,
+-12 and -6 hours are excluded. Detection uses the current observation only.
+For online use only, `TC_ALLOW_PARTIAL_HISTORY=1` allows missing history
+slots without substituting off-grid times. Keep this option disabled during evaluation.
+After changing the catalog or eligibility filter, regenerate labels with
+`--no-resume` before training. Do not reuse labels from a different split.
+
+Use `--teacher-target-mode guided` (default) or `blind`.
+Blind generation omits the task answer from teacher prompts and retries.
+The student still receives the task label. Keep model outputs separate.
+
+```bash
+python scripts/generate_reasoning_labels_qwen35.py --stage intensity --teacher-target-mode blind --no-resume
+python scripts/sft_intensity_unsloth.py --reasoning-labels outputs/teacher_reasoning/blind/intensity.jsonl --output-dir outputs/sft_blind/intensity
+```
+
+### Shared-state ablation
+
+Use `TC_SHARED_STATE_MODE=full`, `no_reasoning` or `none`. The second omits
+upstream rationales from downstream task prompts. The last retains anonymous
+IDs and the same input images, including detection-conditioned crops, while
+omitting upstream predictions, explicit crop coordinates and audit records.
+Audit settings are independent. Use the same detection outputs and reference
+subset for all runs. Changing the flag alone does not freeze model outputs.
+
+GRPO requires a single JSON object with the task schema, valid confidence
+scores and unique storm IDs. Downstream IDs must match the input storms.
+Invalid completions receive zero reward before the judge is called.
+
+### Audit ablations
 
 Keep the task checkpoints, case list and decoding settings fixed. Select one
 `TC_AUDIT_MODE` per run. The output records the selected mode.
@@ -209,7 +241,7 @@ Detection uses Hungarian matching and a 300 km true-positive threshold.
 Intensity and track report MAE and RMSE in knots and kilometers. If physics_audit entries include outcome labels (pass, improved or harmed), the evaluator also reports pass, improved, harmed, and
 net-correction rates.
 
-### Common workflow subset (Table 5)
+### Common workflow subset
 
 ```bash
 python -m scripts.evaluate_results --task workflow --input reference.jsonl --workflows baseline1.jsonl baseline2.jsonl baseline3.jsonl tc_agent.jsonl --common-subset common.json
@@ -230,8 +262,8 @@ before matching. Match within each basin-time using minimum total haversine
 distance, then retain pairs within 300 km. Coverage uses all eligible references.
 Intersect matched (time, basin, reference ID) keys across the four systems
 before computing MAEs. Missing forecasts on the intersection are errors.
-The paper reports 2,113 basin-times, 2,855 eligible instances and a shared
-subset of 2,456. The evaluator computes these counts from the supplied files.
+Expected test counts are 2,113 basin-times, 2,855 eligible instances and
+2,456 shared matches. The evaluator computes these counts from the supplied files.
 The oracle experiment needs separate predictions with reference upstream inputs.
 
 ## 6. Expected artifacts
@@ -247,6 +279,4 @@ line:
 - prediction JSONL files used by the evaluation entry point.
 
 Random seeds, decoding settings, reward weights, and training hyperparameters
-are exposed in the configuration files and command-line interfaces. The paper
-appendix reports the multi-seed protocol, significance tests, reward
-sensitivity, and physical-audit analyses.
+are exposed in the configuration files and command-line interfaces.

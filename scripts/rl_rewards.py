@@ -14,7 +14,7 @@ from typing import Any
 import requests
 from scipy.optimize import linear_sum_assignment
 
-from tc_agent.geo import haversine_km
+from tc_agent.geo import BASIN_BOUNDS, haversine_km
 from tc_agent.llm_client import parse_json_content
 
 
@@ -52,7 +52,7 @@ def tc_reward_func(
         if not isinstance(pred, dict) or not isinstance(target, dict):
             rewards.append(0.0)
             continue
-        if not valid_agent_format(pred, item_stage):
+        if not valid_agent_format(pred, item_stage, target):
             rewards.append(0.0)
             continue
         pred_results = unwrap_results(pred)
@@ -114,8 +114,8 @@ def intensity_reward_components(pred: dict[str, Any], target: dict[str, Any], *,
         return [value, value]
     current_errors = []
     forecast_errors = []
-    for idx, truth in enumerate(target_storms):
-        pred_storm = match_storm(pred_by_id, pred.get("storms", []), truth, idx)
+    for truth in target_storms:
+        pred_storm = pred_by_id.get(truth.get("storm_id"))
         if pred_storm is None:
             current_errors.append(intensity_scale_kt * 3.0)
             forecast_errors.append(intensity_scale_kt * 3.0)
@@ -141,8 +141,8 @@ def track_reward_components(pred: dict[str, Any], target: dict[str, Any], *, tra
     if not target_storms:
         return [1.0 if not pred.get("storms") else 0.0]
     distances = []
-    for idx, truth in enumerate(target_storms):
-        pred_storm = match_storm(pred_by_id, pred.get("storms", []), truth, idx)
+    for truth in target_storms:
+        pred_storm = pred_by_id.get(truth.get("storm_id"))
         if pred_storm is None:
             distances.append(track_scale_km * 3.0)
             continue
@@ -152,50 +152,87 @@ def track_reward_components(pred: dict[str, Any], target: dict[str, Any], *, tra
     return [clamp01(bounded_inverse(mean(distances), track_scale_km))]
 
 
-def valid_detection_output(obj: dict[str, Any]) -> bool:
-    detections = obj.get("detections")
-    if not isinstance(detections, list):
+def numeric(value):
+    return type(value) in (int, float) and -math.inf < value < math.inf
+
+
+def confidence(value):
+    return numeric(value) and 0 <= value <= 1
+
+
+def coordinates(lat, lon):
+    return numeric(lat) and numeric(lon) and -90 <= lat <= 90 and -180 <= lon <= 360
+
+
+def center(value):
+    return (isinstance(value, dict) and set(value) == {"lat", "lon"}
+            and coordinates(value["lat"], value["lon"]))
+
+
+def valid_ids(items, basin):
+    if not isinstance(items, list) or not isinstance(basin, str) or basin not in BASIN_BOUNDS:
         return False
-    if "tc_count" in obj:
-        try:
-            int(obj["tc_count"])
-        except Exception:
+    ids = set()
+    for item in items:
+        if not isinstance(item, dict):
             return False
-    for det in detections:
-        if not isinstance(det, dict):
+        sid = item.get("storm_id")
+        if not isinstance(sid, str) or not re.fullmatch(r"[A-Z]{2}-[0-9]{3}", sid):
             return False
-        if not finite_lat_lon(det.get("center_lat"), det.get("center_lon")):
+        if sid in ids or (basin and sid[:2] != basin):
+            return False
+        ids.add(sid)
+    return True
+
+
+def valid_detection_output(obj):
+    if set(obj) != {"basin", "tc_count", "detections"}:
+        return False
+    items = obj["detections"]
+    if not obj["basin"] or not valid_ids(items, obj["basin"]):
+        return False
+    if type(obj["tc_count"]) is not int or obj["tc_count"] != len(items):
+        return False
+    return all(set(d) == {"storm_id", "center_lat", "center_lon", "confidence"}
+               and coordinates(d["center_lat"], d["center_lon"])
+               and confidence(d["confidence"]) for d in items)
+
+
+def valid_storms(obj):
+    return (set(obj) == {"basin", "storms"}
+            and valid_ids(obj["storms"], obj.get("basin", "")))
+
+
+def valid_intensity_output(obj):
+    if not valid_storms(obj) or len(obj["storms"]) != 1:
+        return False
+    storm = obj["storms"][0]
+    if set(storm) != {"storm_id", "center", "current_intensity", "forecast_24h_intensity"}:
+        return False
+    if not center(storm["center"]):
+        return False
+    for key in ("current_intensity", "forecast_24h_intensity"):
+        block = storm[key]
+        if not isinstance(block, dict) or set(block) != {"vmax_kt", "confidence"}:
+            return False
+        if not numeric(block["vmax_kt"]) or not confidence(block["confidence"]):
             return False
     return True
 
 
-def valid_intensity_output(obj: dict[str, Any]) -> bool:
-    storms = obj.get("storms")
-    if not isinstance(storms, list):
+def valid_track_output(obj):
+    if not valid_storms(obj):
         return False
-    for storm in storms:
-        if not isinstance(storm, dict):
+    for storm in obj["storms"]:
+        if set(storm) != {"storm_id", "current_center", "forecast_24h_center", "motion", "confidence"}:
             return False
-        for key in ["current_intensity", "forecast_24h_intensity"]:
-            value = storm.get(key)
-            if not isinstance(value, dict):
-                return False
-            if not math.isfinite(number(value.get("vmax_kt"), default=float("nan"))):
-                return False
-    return True
-
-
-def valid_track_output(obj: dict[str, Any]) -> bool:
-    storms = obj.get("storms")
-    if not isinstance(storms, list):
-        return False
-    for storm in storms:
-        if not isinstance(storm, dict):
+        if not center(storm["current_center"]) or not center(storm["forecast_24h_center"]):
             return False
-        center = storm.get("forecast_24h_center")
-        if not isinstance(center, dict):
+        m = storm["motion"]
+        if not isinstance(m, dict) or set(m) != {"direction_deg", "speed_kt"}:
             return False
-        if not finite_lat_lon(center.get("lat"), center.get("lon")):
+        if not (numeric(m["direction_deg"]) and 0 <= m["direction_deg"] <= 360
+                and numeric(m["speed_kt"]) and m["speed_kt"] >= 0 and confidence(storm["confidence"])):
             return False
     return True
 
@@ -212,8 +249,17 @@ def hungarian_match_distances(pred_pts: list[tuple[float, float]], true_pts: lis
 
 
 def parse_completion_json(completion: Any) -> dict[str, Any] | None:
-    text = completion_to_text(completion)
-    return parse_json_loose(text)
+    def unique_fields(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError("Duplicate JSON key")
+        return values
+
+    try:
+        parsed = json.loads(completion_to_text(completion), object_pairs_hook=unique_fields)
+    except (ValueError, RecursionError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def has_reasoning_wrapper(obj: dict[str, Any]) -> bool:
@@ -224,7 +270,7 @@ def has_reasoning_wrapper(obj: dict[str, Any]) -> bool:
     return valid_reasoning and isinstance(obj.get("results"), dict)
 
 
-def valid_agent_format(obj: dict[str, Any], stage: str) -> bool:
+def valid_agent_format(obj: dict[str, Any], stage: str, target=None) -> bool:
     if not isinstance(obj, dict):
         return False
     if set(obj) != {"reasoning", "results"}:
@@ -238,13 +284,17 @@ def valid_agent_format(obj: dict[str, Any], stage: str) -> bool:
         return False
     if not all(isinstance(reasoning[key], str) and reasoning[key].strip() for key in required):
         return False
-    if stage == "detection":
-        return valid_detection_output(results)
-    if stage == "intensity":
-        return valid_intensity_output(results)
-    if stage == "track":
-        return valid_track_output(results)
-    return False
+    validator = {"detection": valid_detection_output, "intensity": valid_intensity_output,
+                 "track": valid_track_output}[stage]
+    if not validator(results):
+        return False
+    if target is not None:
+        truth = unwrap_results(target)
+        if "basin" in results and truth.get("basin") and results["basin"] != truth["basin"]:
+            return False
+        if stage != "detection":
+            return storms_by_id(results).keys() == storms_by_id(truth).keys()
+    return True
 
 
 def combine_format_task_cot_rewards(format_reward: float, task_reward: float | list[float], cot_reward: float) -> float:
@@ -500,13 +550,6 @@ def completion_to_text(completion: Any) -> str:
 
 def storms_by_id(output: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {str(storm.get("storm_id")): storm for storm in output.get("storms", []) if storm.get("storm_id")}
-
-
-def match_storm(by_id: dict[str, dict[str, Any]], storms: list[dict[str, Any]], truth: dict[str, Any], idx: int) -> dict[str, Any] | None:
-    storm_id = truth.get("storm_id")
-    if storm_id and str(storm_id) in by_id:
-        return by_id[str(storm_id)]
-    return storms[idx] if idx < len(storms) else None
 
 
 def bounded_inverse(error: float, scale: float) -> float:

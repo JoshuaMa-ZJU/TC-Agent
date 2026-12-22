@@ -201,9 +201,16 @@ class DataAgent:
         return out
 
     def get_history_rows(self, row: CatalogRow) -> list[CatalogRow]:
-        start = row.dt - timedelta(hours=self.history_hours)
-        rows = [r for r in self.by_basin.get(row.basin, []) if start <= r.dt < row.dt]
-        return rows[-4:]
+        if not self.history_hours:
+            return []
+        if self.history_hours != 24:
+            raise ValueError("Forecasts require a 24-hour history window")
+        keys = [(to_time_key(row.dt - timedelta(hours=h)), row.basin)
+                for h in (24, 18, 12, 6)]
+        missing = [t for t, basin in keys if (t, basin) not in self.by_key]
+        if missing and not self.training and os.getenv("TC_ALLOW_PARTIAL_HISTORY") != "1":
+            raise ValueError(f"Missing history for {case_id(row)}: {missing}")
+        return [self.by_key[key] for key in keys if key in self.by_key]
 
     def try_external_fallback(self, time_key: str, basin: str) -> dict[str, Any]:
         downloader = ExternalDataDownloader()
@@ -332,8 +339,7 @@ def build_llm_case_package(
     include_history: bool = True,
 ) -> dict[str, Any]:
     image_inputs: list[dict[str, Any]] = []
-    # Detection is current-time only, whereas intensity and track consume the
-    # four preceding 6-hourly observations specified in the paper.
+    # Only intensity and track use the four preceding 6-hourly observations.
     history = list(case.get("history", [])) if include_history else []
     package = {
         "basin": case["basin"],

@@ -93,7 +93,7 @@ def _audit_outcomes(records: Iterable[dict[str, Any]]) -> dict[str, float | int]
 def evaluate_detection(
     records: list[dict[str, Any]], threshold_km: float = 300.0
 ) -> dict[str, float | int]:
-    """Evaluate count, detection, and localization using paper-aligned matching."""
+    """Evaluate count, detection, and localization."""
 
     count_errors: list[float] = []
     localization_errors: list[float] = []
@@ -330,7 +330,7 @@ def main() -> None:
         default=300.0,
         help="Detection matching threshold; used for detection and workflow coverage.",
     )
-    parser.add_argument("--workflows", type=Path, nargs=4, help="Four workflow JSONL files for Table 5.")
+    parser.add_argument("--workflows", type=Path, nargs=4, help="Four workflow JSONL files for evaluation on shared matches.")
     parser.add_argument("--common-subset", type=Path, help="Save shared reference IDs as JSON.")
     args = parser.parse_args()
 

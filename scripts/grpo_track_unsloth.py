@@ -46,7 +46,7 @@ def track_grpo_reward(completions: list[Any], *, target_json: list[str] | str, j
     for index, (completion, target_text) in enumerate(zip(completions, targets, strict=True)):
         pred = parse_completion_json(completion)
         target = parse_json_loose(target_text)
-        if not isinstance(pred, dict) or not isinstance(target, dict) or not valid_agent_format(pred, "track"):
+        if not isinstance(pred, dict) or not isinstance(target, dict) or not valid_agent_format(pred, "track", target):
             rewards.append(0.0)
             continue
         task_rewards = track_reward_components(pred, target, track_scale_km=500.0)

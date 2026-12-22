@@ -68,7 +68,7 @@ configs/
   model_endpoints.json
   reward.json
   training.json
-REPRODUCIBILITY.md   Paper-to-code map and reproduction checklist
+REPRODUCIBILITY.md   Module overview and reproduction checklist
 ```
 
 ## Environment

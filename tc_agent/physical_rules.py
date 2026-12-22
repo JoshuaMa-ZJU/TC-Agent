@@ -1,9 +1,4 @@
-"""Inspectable physical-consistency rules used by the audit workflow.
-
-The catalog mirrors the rule table in the paper appendix.  It is
-included in every physics-LLM request so that rule identifiers, thresholds,
-and numerical revision directions are explicit rather than hidden in prose.
-"""
+"""Physical consistency rules, thresholds and revision instructions for the auditor."""
 
 from __future__ import annotations
 
