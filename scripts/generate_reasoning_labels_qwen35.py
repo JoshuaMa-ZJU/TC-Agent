@@ -19,7 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.sft_detection_unsloth import label_to_detection_target
+from scripts.sft_detection_unsloth import label_to_detection_target, load_rows as load_detection_rows
 from scripts.sft_forecast_unsloth import build_target_bundle, filter_rows_with_targets, load_case_with_history, load_light_case
 from scripts.sft_forecast_unsloth import load_rows as load_forecast_rows
 from scripts.reasoning_polish_utils import polish_reasoning
@@ -270,31 +270,33 @@ def patch_bitsandbytes_params4bit() -> None:
 
 
 def load_rows(args: argparse.Namespace) -> list[ReasoningRow | CatalogRow]:
-    rows = load_forecast_rows(args.catalog, max_samples=0, seed=args.seed, split_mode=args.split_mode)
     if args.stage == "detection":
-        pass
-    else:
-        class ForecastArgs:
-            stage = args.stage
-            forecast_hours = args.forecast_hours
+        return load_detection_rows(
+            args.catalog, positive_only=False, max_samples=args.max_samples,
+            seed=args.seed, split_mode=args.split_mode,
+        )
 
-        agent = DataAgent(catalog_path=args.catalog, history_hours=args.history_hours, training=True)
-        rows = filter_rows_with_targets(agent, rows, ForecastArgs)
-        if args.stage == "intensity":
-            expanded = []
-            for row in rows:
-                case = load_case_with_history(agent, row)
-                bundle = build_target_bundle(agent, row, case, ForecastArgs)
-                for storm_index in range(len(bundle["target"].get("storms", []))):
-                    expanded.append(
-                        ReasoningRow(
-                            time_key=row.time_key,
-                            basin=row.basin,
-                            paths=row.paths,
-                            storm_index=storm_index,
-                        )
+    rows = load_forecast_rows(args.catalog, max_samples=0, seed=args.seed, split_mode=args.split_mode)
+    class ForecastArgs:
+        stage = args.stage
+        forecast_hours = args.forecast_hours
+    agent = DataAgent(catalog_path=args.catalog, history_hours=args.history_hours, training=True)
+    rows = filter_rows_with_targets(agent, rows, ForecastArgs)
+    if args.stage == "intensity":
+        expanded = []
+        for row in rows:
+            case = load_case_with_history(agent, row)
+            bundle = build_target_bundle(agent, row, case, ForecastArgs)
+            for storm_index in range(len(bundle["target"].get("storms", []))):
+                expanded.append(
+                    ReasoningRow(
+                        time_key=row.time_key,
+                        basin=row.basin,
+                        paths=row.paths,
+                        storm_index=storm_index,
                     )
-            rows = expanded
+                )
+        rows = expanded
     if args.split_mode == "shuffle":
         rng = random.Random(args.seed)
         rng.shuffle(rows)

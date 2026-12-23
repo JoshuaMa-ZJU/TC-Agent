@@ -97,6 +97,8 @@ def main(stage: str | None = None, default_output_dir: str | None = None, reward
     FastVisionModel.for_training(model)
     patch_generate_unused_mm_kwargs(model)
     training_args = GRPOConfig(
+        seed=args.seed,
+        data_seed=args.seed,
         output_dir=args.output_dir,
         per_device_train_batch_size=args.batch_size,
         per_device_eval_batch_size=args.eval_batch_size,
@@ -250,8 +252,8 @@ def parse_args(stage: str | None, default_output_dir: str | None) -> argparse.Na
 
 def build_rows(args: argparse.Namespace) -> list[CatalogRow]:
     if args.stage == "detection":
-        return load_detection_rows(args.catalog, positive_only=False, max_samples=args.max_samples, seed=args.seed, split_mode=args.split_mode)
-    return load_forecast_rows(args.catalog, max_samples=args.max_samples, seed=args.seed, split_mode=args.split_mode)
+        return load_detection_rows(args.catalog, positive_only=False, max_samples=args.max_samples, seed=args.split_seed, split_mode=args.split_mode)
+    return load_forecast_rows(args.catalog, max_samples=args.max_samples, seed=args.split_seed, split_mode=args.split_mode)
 
 
 def build_grpo_example(
@@ -524,6 +526,8 @@ def write_manifest(args: argparse.Namespace, rows: list[CatalogRow], train_rows:
         "train_rows": len(train_rows),
         "eval_rows": len(eval_rows),
         "eval_fraction": args.eval_fraction,
+        "seed": args.seed,
+        "data_seed": args.seed,
         "split_mode": args.split_mode,
         "max_images": args.max_images,
         "image_max_side": args.image_max_side,

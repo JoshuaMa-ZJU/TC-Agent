@@ -59,6 +59,11 @@ configured in `configs/data_sources.json`.
 Use `--catalog` to pass the same JSONL catalog to the teacher, SFT and GRPO
 commands. These entry points restrict initialization times to 2019-01-01
 through 2023-06-22 UTC. Forecast labels must also fall within this window.
+Detection uses 00 and 12 UTC, including storm-free cases. Intensity and
+track use 00, 06, 12 and 18 UTC. Teacher generation, SFT and GRPO filter
+initialization times before shuffling or limiting samples. Missing times
+are not interpolated. Apply the same schedule when preparing test manifests.
+
 June 23-30 is a buffer. The test period runs from 2023-07-01 through
 2026-03-30. If the catalog includes both periods, SFT and GRPO check
 `tc_sids` across them and stop on overlap or missing storm IDs. With a
@@ -68,7 +73,7 @@ labels and keep original storm IDs in the labels for this check.
 SFT and GRPO reserve 10% of eligible training basin-time keys using a
 separate split seed (default 42). The sorted catalog keys determine membership
 before task filters or sample limits. The split is independent of training
-order (`--split-mode`) and optimizer seed. It is not grouped by storm.
+order and the training seed. It is not grouped by storm.
 The teacher can generate targets for both partitions. Only training rows
 enter the optimizer. Holding out rows does not enable periodic evaluation.
 
@@ -76,6 +81,13 @@ enter the optimizer. Holding out rows does not enable periodic evaluation.
 python scripts/sft_detection_unsloth.py --catalog data/data_catalog.jsonl --output-dir outputs/detection --split-seed 42
 python scripts/sft_track_unsloth.py --catalog data/data_catalog.jsonl --validation-manifest outputs/detection/split_manifest.json
 ```
+
+For repeated runs, vary `--seed` (42, 2027 or 3407) and use a separate
+output directory per run. Keep `--split-seed 42` fixed. It also controls
+catalog shuffling before `--max-samples` truncation. The training seed
+sets LoRA initialization and both Trainer seeds (`seed` and `data_seed`).
+LoRA dropout defaults to zero. For vLLM rollouts, record the engine seed
+and parallel configuration separately from the Trainer seed.
 
 Reuse `split_manifest.json` for the other SFT and GRPO runs, reward selection
 and baseline input comparisons. Its `train` and `validation` arrays contain

@@ -46,8 +46,13 @@ TEST_START = datetime(2023, 7, 1)
 TEST_END = datetime(2026, 3, 31)
 
 
-def training_time(value: str) -> bool:
-    return TRAIN_START <= parse_time(value) < TRAIN_END
+def training_time(value: str, *, interval_hours: int | None = None) -> bool:
+    dt = parse_time(value)
+    if not TRAIN_START <= dt < TRAIN_END:
+        return False
+    return interval_hours is None or (
+        dt.hour % interval_hours == 0 and dt.minute == 0 and dt.second == 0
+    )
 
 
 def case_id(row: CatalogRow) -> str:

@@ -73,7 +73,7 @@ def main() -> None:
     FastVisionModel.for_training(model)
 
     reasoning_targets = load_reasoning_targets(args.reasoning_labels, "detection")
-    rows = load_rows(args.catalog, args.positive_only, args.max_samples, args.seed, args.split_mode)
+    rows = load_rows(args.catalog, args.positive_only, args.max_samples, args.split_seed, args.split_mode)
     if args.require_reasoning_labels:
         rows = [row for row in rows if row_key("detection", row) in reasoning_targets]
     train_rows, eval_rows = split_training_rows(rows, args)
@@ -82,6 +82,8 @@ def main() -> None:
     eval_dataset = DetectionUnslothDataset(agent, eval_rows, args.max_images, reasoning_targets) if eval_rows else None
 
     training_args = SFTConfig(
+        seed=args.seed,
+        data_seed=args.seed,
         output_dir=args.output_dir,
         dataset_text_field="",
         dataset_kwargs={"skip_prepare_dataset": True},
@@ -211,7 +213,7 @@ def load_rows(catalog_path: str, positive_only: bool, max_samples: int, seed: in
         if not line.strip():
             continue
         raw = json.loads(line)
-        if not training_time(raw["time_key"]):
+        if not training_time(raw["time_key"], interval_hours=12):
             continue
         paths = {k: raw[k] for k in ["image", "gph", "sst", "label", "image_doc", "gph_doc", "sst_doc"]}
         label = load_label(paths["label"])
@@ -327,6 +329,8 @@ def write_training_manifest(args: argparse.Namespace, rows: list[CatalogRow], tr
         "train_samples": len(train_rows),
         "eval_samples": len(eval_rows),
         "eval_fraction": args.eval_fraction,
+        "seed": args.seed,
+        "data_seed": args.seed,
         "split_mode": args.split_mode,
         "positive_only": args.positive_only,
         "max_images": args.max_images,

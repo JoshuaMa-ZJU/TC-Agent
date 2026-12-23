@@ -46,7 +46,7 @@ def main(stage: str | None = None, default_output_dir: str | None = None) -> Non
             f"Original import error: {exc}"
         ) from exc
 
-    rows = load_rows(args.catalog, args.max_samples, args.seed, args.split_mode)
+    rows = load_rows(args.catalog, args.max_samples, args.split_seed, args.split_mode)
     train_rows_raw, eval_rows_raw = split_training_rows(rows, args)
 
     agent = DataAgent(catalog_path=args.catalog, history_hours=args.history_hours, training=True)
@@ -86,6 +86,8 @@ def main(stage: str | None = None, default_output_dir: str | None = None) -> Non
     train_dataset = ForecastUnslothDataset(agent, train_rows, args, reasoning_targets)
     eval_dataset = ForecastUnslothDataset(agent, eval_rows, args, reasoning_targets) if eval_rows else None
     training_args = SFTConfig(
+        seed=args.seed,
+        data_seed=args.seed,
         output_dir=args.output_dir,
         dataset_text_field="",
         dataset_kwargs={"skip_prepare_dataset": True},
@@ -295,7 +297,7 @@ def load_rows(catalog_path: str, max_samples: int, seed: int, split_mode: str) -
         if not line.strip():
             continue
         raw = json.loads(line)
-        if not training_time(raw["time_key"]):
+        if not training_time(raw["time_key"], interval_hours=6):
             continue
         paths = {k: raw[k] for k in ["image", "gph", "sst", "label", "image_doc", "gph_doc", "sst_doc"]}
         rows.append(CatalogRow(time_key=raw["time_key"], basin=raw["basin"], paths=paths))
@@ -604,6 +606,8 @@ def write_training_manifest(
         "train_samples_with_targets": len(train_rows),
         "eval_samples_with_targets": len(eval_rows),
         "eval_fraction": args.eval_fraction,
+        "seed": args.seed,
+        "data_seed": args.seed,
         "split_mode": args.split_mode,
         "history_hours": args.history_hours,
         "forecast_hours": args.forecast_hours,
